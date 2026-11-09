@@ -1,0 +1,934 @@
+# HAND arXiv-v1 reconstruction configuration. Every leaf: value, provenance tag, short reason.
+label:
+  value: ARXIV_V1_RECONSTRUCTION
+  provenance: RECONSTRUCTED_WITH_EVIDENCE
+  reason: reconstructed from evidence
+data:
+  canvas:
+    value:
+      line:
+      - 192
+      - 768
+    provenance: RECONSTRUCTED_WITH_EVIDENCE
+    reason: reconstructed from evidence
+  dataset:
+    value: READ_2016
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  split_manifest:
+    value: experiments/arxiv_v1_reproduction/manifests/READ_2016_v1_splits.json
+    provenance: RECONSTRUCTED_WITH_EVIDENCE
+    reason: reconstructed from evidence
+  dpi:
+    value: 150
+    provenance: RECONSTRUCTED_WITH_EVIDENCE
+    reason: reconstructed from evidence
+  image_mean:
+    value:
+    - 202.70203512453844
+    - 190.85819291654516
+    - 136.08993740340918
+    provenance: REPOSITORY_PRIOR
+    reason: reconstruction choice
+  image_std:
+    value:
+    - 71.95683449787683
+    - 72.00679752035164
+    - 57.33656372156373
+    provenance: REPOSITORY_PRIOR
+    reason: reconstruction choice
+  photometric_norm:
+    value: null
+    provenance: EXPLORATORY_DEVIATION
+    reason: reconstruction choice
+    search_space:
+    - null
+    - pn_a
+    - pn_b
+    - pn_c
+  pad_value:
+    value: zero
+    provenance: REPOSITORY_PRIOR
+    reason: reconstruction choice
+    search_space:
+    - zero
+    - paper
+  line_crop_jitter:
+    value: null
+    provenance: RECONSTRUCTION_DEVIATION
+    reason: reconstruction choice
+  line_crop_margin:
+    value:
+      right: 24
+    provenance: RECONSTRUCTION_DEVIATION
+    reason: reconstruction choice
+    search_space:
+    - null
+    - right: 16
+    - right: 24
+  line_geometry:
+    value: null
+    provenance: REPOSITORY_PRIOR
+    reason: reconstruction choice
+    search_space:
+    - null
+    - scale: 0.8
+    - scale: 1.25
+    - height: 64
+  layout_tokens:
+    value: ⓟⓝⓢⓐⓑⓅⓃⓈⒶⒷ
+    provenance: RECONSTRUCTED_WITH_EVIDENCE
+    reason: reconstructed from evidence
+  batch_pad_multiple:
+    value:
+    - 32
+    - 128
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  charset_size:
+    value: 99
+    provenance: RECONSTRUCTED_WITH_EVIDENCE
+    reason: reconstructed from evidence
+encoder:
+  num_blocks:
+    value: 5
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  block_content:
+    value: FCN -> Conv2D(stride) -> GatedDSConv -> OctaveConv -> SE -> GatedConv -> FCN, + residual
+    provenance: RECONSTRUCTED_WITH_EVIDENCE
+    reason: reconstructed from evidence
+  first_kernel:
+    value: 7
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  later_kernel:
+    value: 3
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  block_channels:
+    value:
+    - 32
+    - 64
+    - 96
+    - 128
+    - 128
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+    search_space:
+    - - 32
+      - 64
+      - 96
+      - 128
+      - 128
+    - - 32
+      - 64
+      - 128
+      - 128
+      - 128
+    - - 16
+      - 32
+      - 64
+      - 128
+      - 128
+  block_width_strides:
+    value:
+    - 2
+    - 2
+    - 2
+    - 1
+    - 1
+    provenance: RECONSTRUCTED_WITH_ASSUMPTION
+    reason: reconstructed with an assumption
+  scale_heads:
+    value:
+      single:
+        c_f: 64
+        extra_width_stride: 1
+      double:
+        c_f: 128
+        extra_width_stride: 2
+      triple:
+        c_f: 256
+        extra_width_stride: 4
+    provenance: RECONSTRUCTED_WITH_ASSUMPTION
+    reason: reconstructed with an assumption
+  octave_alpha:
+    value: 0.5
+    provenance: CITATION_DEFAULT
+    reason: reconstruction choice
+    search_space:
+    - 0.25
+    - 0.5
+  se_reduction:
+    value: 16
+    provenance: CITATION_DEFAULT
+    reason: reconstruction choice
+  se_squeeze:
+    value: post_norm
+    provenance: RECONSTRUCTED_WITH_ASSUMPTION
+    reason: reconstructed with an assumption
+    search_space:
+    - post_norm
+    - pre_norm
+  padding_invariant:
+    value: false
+    provenance: RECONSTRUCTED_WITH_EVIDENCE
+    reason: reconstructed from evidence
+  se_merge:
+    value: upsample low x2, concat, 1x1 conv, IN+ReLU, SE (bottleneck >= 8)
+    provenance: RECONSTRUCTED_WITH_ASSUMPTION
+    reason: reconstructed with an assumption
+  gated_conv_form:
+    value: ReLU(IN(W_f x)) * sigmoid(W_g x)
+    provenance: CITATION_DEFAULT
+    reason: reconstruction choice
+  norm_activation:
+    value: InstanceNorm2d(affine) + ReLU after every full convolution
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  dropout:
+    value: 0.5
+    provenance: REPOSITORY_PRIOR
+    reason: reconstruction choice
+  use_gated_dsconv:
+    value: true
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  use_octave:
+    value: true
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  use_se:
+    value: true
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  use_gated_conv:
+    value: true
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+fusion:
+  enabled:
+    value: true
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  source_blocks:
+    value:
+    - 3
+    - 4
+    - 5
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+    search_space:
+    - - 3
+      - 4
+      - 5
+    - - 2
+      - 3
+      - 4
+      - 5
+    - octave
+  share_attention_weights:
+    value: true
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+decoder:
+  num_layers:
+    value: 6
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  d_model:
+    value: 192
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+    search_space:
+    - 192
+    - 256
+  num_heads:
+    value: 4
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+    search_space:
+    - 4
+    - 8
+  d_ff:
+    value: 256
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+    search_space:
+    - 256
+    - 512
+  dropout:
+    value: 0.1
+    provenance: REPOSITORY_PRIOR
+    reason: reconstruction choice
+  self_attention_window:
+    value: null
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  doc_pe:
+    value: false
+    provenance: EXPLORATORY_DEVIATION
+    reason: reconstruction choice
+  two_pass:
+    value: false
+    provenance: EXPLORATORY_DEVIATION
+    reason: reconstruction choice
+  share_cross_kv:
+    value: true
+    provenance: RECONSTRUCTION_DEVIATION
+    reason: reconstruction choice
+attention:
+  use_memory:
+    value: true
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  use_sparse:
+    value: true
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  memory_slots:
+    value: 16
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+    search_space:
+    - 8
+    - 16
+    - 32
+  lambda_mem:
+    value: 0.5
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  lambda_sparse:
+    value: 0.5
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  combination:
+    value: per head 0.5*A_M + 0.5*A_S
+    provenance: RECONSTRUCTED_WITH_EVIDENCE
+    reason: reconstructed from evidence
+  sparse_mask_semantics:
+    value: excluded logits -> -inf
+    provenance: PAPER_EQUATION_CORRECTED_FOR_INTENDED_SEMANTICS
+    reason: reconstruction choice
+  sparse_pattern:
+    value: local
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+    search_space:
+    - local
+    - local_strided
+  sparse_window:
+    value: 64
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  sparse_stride:
+    value: 16
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+msap:
+  enabled:
+    value: true
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  complexity_gating:
+    value: true
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  scale_cross_output_by_alpha:
+    value: true
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  first_pass:
+    alpha_0:
+      value: 0.1
+      provenance: PAPER
+      reason: stated in the arXiv v1 paper
+    gamma:
+      value: 0.5
+      provenance: PAPER
+      reason: stated in the arXiv v1 paper
+    e_warmup:
+      value: 150
+      provenance: PAPER
+      reason: stated in the arXiv v1 paper
+    epoch_counter:
+      value: global
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+  complexity:
+    mode:
+      value: C
+      provenance: RECONSTRUCTED_WITH_ASSUMPTION
+      reason: reconstructed with an assumption
+      search_space:
+      - C
+      - B
+      - A
+    canonical_pool:
+      value:
+      - 4
+      - 16
+      provenance: RECONSTRUCTED_WITH_EVIDENCE
+      reason: reconstructed from evidence
+    d_phi:
+      value: 32
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    d_h:
+      value: 64
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    dropout:
+      value: 0.2
+      provenance: PAPER
+      reason: stated in the arXiv v1 paper
+    granularity:
+      value: per_sample
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+  scaling:
+    alpha_0:
+      value: 1.0
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    beta_0:
+      value: 2.0
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    omega_0:
+      value: 2.0
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    gamma:
+      value: 0.0
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    delta:
+      value: 1.0
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    theta:
+      value: 0.5
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+  document_context:
+    value: Linear(mean of valid final-level f1)
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  relative_position:
+    value: PE1D(t)
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  rho:
+    value: null
+    provenance: PAPER_AMBIGUITY
+    reason: reconstruction choice
+loss:
+  layout_text_split:
+    value: layout-token positions -> L_layout; all other target positions (chars, newline, <eot>) -> L_text
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  normalisation:
+    value: per_sequence_mean_then_batch_mean
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  lambda_box:
+    value: 0.0
+    provenance: EXPLORATORY_DEVIATION
+    reason: reconstruction choice
+  lambda_0:
+    value: 2.0
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  gamma:
+    value: 0.0
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  delta_text:
+    value: 5.0
+    provenance: RECONSTRUCTED_WITH_ASSUMPTION
+    reason: reconstructed with an assumption
+  delta_layout:
+    value: -5.0
+    provenance: RECONSTRUCTED_WITH_ASSUMPTION
+    reason: reconstructed with an assumption
+  theta:
+    value: 0.5
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  lambda_c:
+    value: 0.1
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+    search_space:
+    - 0.1
+    - 0.01
+  lambda_reg:
+    value: 0.001
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  grad_penalty_every:
+    value:
+      line: 16
+      paragraph: 16
+      single_page: 64
+      double_page: 128
+      triple_page: 128
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  c_target:
+    value: level_prior
+    provenance: RECONSTRUCTED_WITH_ASSUMPTION
+    reason: reconstructed with an assumption
+    search_space:
+    - level_prior
+    - measured
+  c_target_level_prior:
+    value:
+      line: 0.0
+      paragraph: 0.25
+      single_page: 0.5
+      double_page: 0.75
+      triple_page: 1.0
+    provenance: RECONSTRUCTED_WITH_ASSUMPTION
+    reason: reconstructed with an assumption
+pretraining:
+  use_canvas:
+    value: false
+    provenance: RECONSTRUCTED_WITH_EVIDENCE
+    reason: reconstructed from evidence
+  objective:
+    value: CTC
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  data:
+    value: READ 2016 train lines + synthetic printed lines
+    provenance: RECONSTRUCTED_WITH_ASSUMPTION
+    reason: reconstructed with an assumption
+  fonts:
+    value: null
+    provenance: RESOURCE_MISSING
+    reason: resource not available
+  font_snapshot:
+    value:
+      repository: https://github.com/google/fonts
+      commit: 8e770576e5d7ec186e201886f8ee8a3964998bc2
+      committed: '2024-05-03T15:27:40Z'
+      files_digest_manifest: experiments/arxiv_v1_reconstruction/fonts/google_fonts_20240503_snapshot.json
+    provenance: RECONSTRUCTED_WITH_EVIDENCE
+    reason: reconstructed from evidence
+  font_manifest:
+    value: experiments/arxiv_v1_reconstruction/fonts/google_fonts_20240503_manifest.json
+    provenance: RECONSTRUCTED_WITH_ASSUMPTION
+    reason: reconstructed with an assumption
+  synthetic_ranges:
+    value:
+      font_size:
+      - 28
+      - 44
+      slant:
+      - -0.35
+      - 0.35
+      stroke:
+      - 0
+      - 1
+      spacing:
+      - -2
+      - 3
+      ink:
+      - 0
+      - 70
+      paper:
+      - 200
+      - 255
+      pad:
+      - 4
+      - 12
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  synthetic_renderer:
+    value: R0
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+    search_space:
+    - R0
+    - R1
+    - R2
+    - R3
+  p_synthetic:
+    value: 0.5
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  augment:
+    value: false
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+    search_space:
+    - false
+    - true
+  max_steps:
+    value: 150000
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  eval_every:
+    value: 2000
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  patience_evals:
+    value: 20
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  decoder_init:
+    value: random
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  encoder_init:
+    value: own_ctc_checkpoint
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+curriculum:
+  levels:
+    value:
+    - line
+    - paragraph
+    - single_page
+    - double_page
+    - triple_page
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  transfer:
+    value: best_checkpoint_of_previous_level
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  alpha_l:
+    value:
+    - 1.0
+    - 1.0
+    - 1.0
+    - 1.0
+    - 1.0
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  batch_b0:
+    value: 16
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+    search_space:
+    - 16
+    - 8
+  batch_gamma:
+    value: 0.5
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  batch_min:
+    value: 1
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  epochs_per_level:
+    value: null
+    provenance: PAPER_AMBIGUITY
+    reason: reconstruction choice
+  max_steps:
+    value:
+      line: 270000
+      paragraph: 40000
+      single_page: 60000
+      double_page: 40000
+      triple_page: 40000
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  eval_every:
+    value:
+      line: 3000
+      paragraph: 2000
+      single_page: 2000
+      double_page: 2000
+      triple_page: 2000
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  patience_evals:
+    value: 10
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  p_synthetic:
+    value:
+      line: 0.5
+      paragraph: 0.5
+      single_page: 0.5
+      double_page: 0.5
+      triple_page: 0.5
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+    search_space:
+    - 0.5
+    - 0.3
+  augmentation:
+    value: 'DAN aug_config(0.9, 0.1): dpi, perspective, elastic, dilation/erosion, colour jitter, blur, noise, sharpen'
+    provenance: REPOSITORY_PRIOR
+    reason: reconstruction choice
+  augmentation_level:
+    value: 2
+    provenance: REPOSITORY_PRIOR
+    reason: reconstruction choice
+    search_space:
+    - 0
+    - 1
+    - 2
+    - 3
+  aug_preset:
+    value: page
+    provenance: REPOSITORY_PRIOR
+    reason: reconstruction choice
+    search_space:
+    - page
+    - line
+    - mod
+    - str
+  aug_fill:
+    value: white
+    provenance: REPOSITORY_PRIOR
+    reason: reconstruction choice
+    search_space:
+    - white
+    - paper
+  ink_fade:
+    value: null
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+    search_space:
+    - null
+    - p: 0.5
+      f_b:
+      - 0.55
+      - 1.0
+      u_g:
+      - 0.8
+      - 1.0
+      u_r:
+      - 0.65
+      - 1.0
+  encoder_freeze:
+    value: null
+    provenance: RECONSTRUCTION_DEVIATION
+    reason: reconstruction choice
+  paragraph_line_schedule:
+    value: null
+    provenance: EXPLORATORY_DEVIATION
+    reason: reconstruction choice
+  micro_batch:
+    value:
+      line: null
+      paragraph: 2
+      single_page: null
+      double_page: null
+      triple_page: null
+    provenance: RECONSTRUCTION_DEVIATION
+    reason: reconstruction choice
+  loader_workers:
+    value: 12
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+teacher_forcing:
+  token_corruption_p:
+    value: 0.2
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  scheduled_sampling:
+    value: true
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+  scheduled_sampling_schedule:
+    value: inverse_sigmoid
+    provenance: CITATION_DEFAULT
+    reason: reconstruction choice
+    search_space:
+    - inverse_sigmoid
+    - linear
+  scheduled_sampling_k:
+    value: 6800
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  freerun_transition:
+    value: null
+    provenance: EXPLORATORY_DEVIATION
+    reason: reconstruction choice
+  scheduled_sampling_max:
+    value: 0.5
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+optimisation:
+  optimizer:
+    value: adam
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+    search_space:
+    - - adam
+      - 0.0001
+    - - adamw
+      - 0.0001
+    - - adamw
+      - 5.0e-05
+  lr:
+    value: 0.0001
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  lr_scale:
+    value: null
+    provenance: EXPLORATORY_DEVIATION
+    reason: reconstruction choice
+  lr_schedule:
+    value: constant_then_linear
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+    search_space:
+    - constant
+    - cosine
+    - linear
+    - constant_then_linear
+  lr_cooldown_start:
+    value:
+      line: 240000
+      paragraph: null
+      single_page: null
+      double_page: null
+      triple_page: null
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  weight_decay:
+    value: 0.0
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  grad_clip:
+    value: 1.0
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  amp:
+    value: true
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  curriculum_dropout_T:
+    value: 50000
+    provenance: CITATION_DEFAULT
+    reason: reconstruction choice
+  seeds:
+    value:
+    - 0
+    - 1
+    - 2
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+inference:
+  decoding:
+    value: greedy
+    provenance: RECONSTRUCTED_WITH_EVIDENCE
+    reason: reconstructed from evidence
+  max_tokens:
+    value: 3000
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  length_cap_per_cell:
+    value: null
+    provenance: EXPLORATORY_DEVIATION
+    reason: reconstruction choice
+  stop_repeated_lines:
+    value: null
+    provenance: EXPLORATORY_DEVIATION
+    reason: reconstruction choice
+metrics:
+  cer_wer:
+    value: dan_harness_and_raw
+    provenance: RECONSTRUCTED_WITH_EVIDENCE
+    reason: reconstructed from evidence
+  layout:
+    value: dan_repaired_and_raw
+    provenance: RECONSTRUCTED_WITH_EVIDENCE
+    reason: reconstructed from evidence
+  table3_error_rate:
+    value: fraction_of_samples_with_any_char_error
+    provenance: RECONSTRUCTED_WITH_EVIDENCE
+    reason: reconstructed from evidence
+postprocess:
+  mt5:
+    enabled:
+      value: false
+      provenance: PAPER
+      reason: stated in the arXiv v1 paper
+    model:
+      value: google/mt5-small
+      provenance: PAPER
+      reason: stated in the arXiv v1 paper
+    loss_weights:
+      value:
+      - 0.6
+      - 0.3
+      - 0.1
+      provenance: PAPER
+      reason: stated in the arXiv v1 paper
+    lr:
+      value: 2.0e-05
+      provenance: PAPER
+      reason: stated in the arXiv v1 paper
+    stage1_lr:
+      value: 0.0003
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    stage1_epochs:
+      value: 3
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    weight_decay:
+      value: 0.01
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    batch_size:
+      value: 64
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    max_epochs:
+      value: 20
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    patience_epochs:
+      value: 3
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    max_len:
+      value: 128
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    num_beams:
+      value: 1
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    aug_passes:
+      value: 4
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    perturb_p:
+      value: 0.3
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    holdout_scans:
+      value: 0.1
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    nbest:
+      value: 8
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)
+    rescore_lambda_grid:
+      value:
+      - 0.0
+      - 0.1
+      - 0.2
+      - 0.3
+      - 0.4
+      - 0.5
+      - 0.6
+      - 0.7
+      - 0.8
+      - 0.9
+      - 1.0
+      provenance: ASSUMPTION
+      reason: assumption (not stated in v1)

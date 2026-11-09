@@ -1,0 +1,12 @@
+{
+ "frozen_utc": "2026-10-28",
+ "sha256": {
+  "experiments/mt5_recovery/splits/oof_fold_a_train.json": "74868081c74ba87a7573fa9c9ad8d9b31d2c61be15dcee6c8b0c6c71429a278f",
+  "experiments/mt5_recovery/splits/oof_fold_a_dev.json": "fff25b290c11334fbe3940d0d3b1e875d7c8bfe5d80c98f7c920e00c87d4a71b",
+  "experiments/mt5_recovery/splits/oof_fold_b_train.json": "7a9c0d54c1734e3abc2a405b886824be4ab0aa6751f2b1736e2e8ec2a0aa3f04",
+  "experiments/mt5_recovery/splits/oof_fold_b_dev.json": "70d4bc4976c76f56795fe70f1ef6880ddc65753546afaae544b9e1198d7f7963",
+  "experiments/mt5_recovery/splits/line_oof_folds.json": "7d090786e3f4b4f61ab4568b0e9d5199d53dcc72808ba090fdaa6a6c6dbbe262",
+  "experiments/mt5_recovery/splits/mt5_train_scans.json": "432e4e18e35aa268ecd494dcf3d056281ae00bcad64a3b7affde7ec5486ec6bc",
+  "experiments/mt5_recovery/splits/mt5_dev_scans.json": "8096bb8e8e0abbde270faaf56098471394e7dbc46f621eaffeef592dc1248735"
+ }
+}

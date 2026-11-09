@@ -1,0 +1,32 @@
+{
+ "created": "2026-10-28",
+ "fold": "B",
+ "part": "dev",
+ "rule": "12 % of fold B scans, seeded random.Random('oof-B-dev-0').sample over sorted scan names (scan-level; not optimised)",
+ "use": "train = recognizer training (real lines and synthetic text source); dev = CTC early stopping and line checkpoint selection. No official validation at any stage.",
+ "scans": [
+  "Seite0181.JPG",
+  "Seite0183.JPG",
+  "Seite0195.JPG",
+  "Seite0196.JPG",
+  "Seite0201.JPG",
+  "Seite0219.JPG",
+  "Seite0226.JPG",
+  "Seite0227.JPG",
+  "Seite0250.JPG",
+  "Seite0257.JPG",
+  "Seite0266.JPG",
+  "Seite0267.JPG",
+  "Seite0290.JPG",
+  "Seite0294.JPG",
+  "Seite0296.JPG",
+  "Seite0310.JPG",
+  "Seite0320.JPG",
+  "Seite0345.JPG",
+  "Seite0348.JPG",
+  "Seite0349.JPG",
+  "Seite0351.JPG"
+ ],
+ "n_scans": 21,
+ "n_lines": 508
+}

@@ -1,0 +1,22 @@
+{
+ "name": "PAGE_RECOVERY_V2",
+ "localizer": {
+  "members": [
+   {
+    "path": "outputs/localizer/M1_sep4_s0/best.pt"
+   },
+   {
+    "path": "outputs/localizer/M1_sep4_s1/best.pt"
+   },
+   {
+    "path": "outputs/localizer/M1_sep4_s2/best.pt"
+   }
+  ],
+  "threshold": 0.8
+ },
+ "d038": {
+  "r_cap": 0.95,
+  "margin": 15,
+  "global_cap": 400
+ }
+}
