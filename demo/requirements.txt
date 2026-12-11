@@ -1,6 +1,6 @@
 # HAND demo runtime (Hugging Face Space, Colab, local). Versions are those the released systems were validated with;
 # scikit-learn must match the version that wrote the reading-order model (1.7.2).
-torch==2.9.1
+torch==2.13.0
 numpy==2.4.6
 Pillow==12.2.0
 scipy==1.16.3
