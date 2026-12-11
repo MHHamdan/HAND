@@ -1,6 +1,6 @@
 """HANDModel: the reconstructed arXiv:2412.18981v1 network (encoder + MSAP + six-layer decoder).
 
-See hand_paper_v1/__init__.py for provenance: this is NOT the e14 (DAN-derived) model.
+See hand_paper_v1/__init__.py for provenance: this is NOT the frozen e14 (DAN-derived) model.
 """
 import torch
 from torch import nn
@@ -27,6 +27,7 @@ class HANDModel(nn.Module):
         src = cfg["fusion"]["source_blocks"]
         self.num_levels = 3 if src == "octave" else len(set(src) | {5})
         self.decoder = HANDDecoder(cfg, num_symbols, self.num_levels)
+        self.decoder.activation_checkpoint = bool(cfg["decoder"].get("activation_checkpoint"))
 
     def trunk_valid_hw(self, image_hw):
         r = self.encoder.trunk_width_reduction
@@ -34,7 +35,7 @@ class HANDModel(nn.Module):
 
     def encode(self, images, image_hw, level, epoch=0):
         """images (B,3,H,W) padded; image_hw (B,2) true sizes. Returns levels (list of (B,L,d)), key_pad
-        (B,L), complexity (B,) or None, MSAP state."""
+        (B,L), complexity (B) or None, MSAP state."""
         scale = LEVEL_TO_SCALE[level]
         pi = self.encoder.padding_invariant
         # statistics region = the image's own canvas when it carries one, else its true size
@@ -65,6 +66,15 @@ class HANDModel(nn.Module):
         state = self.msap.state(c, levels[-1], key_pad)
         return levels, key_pad, c, state
 
+    def complexity_only(self, images, image_hw, level):
+        """C(x) alone (encoder trunk + complexity network), the quantity of the Eq. 35 gradient penalty. Same statistics
+        regions as encode; used by the separate penalty pass (loss.gp_separate_pass)."""
+        pi = self.encoder.padding_invariant
+        region = [hw.canvas if getattr(hw, "canvas", None) else (int(hw[0]), int(hw[1])) for hw in image_hw]
+        with valid_region(region, images.shape[-2:]) if pi else _null():
+            trunk, _ = self.encoder.trunk(images)
+        return self.msap.complexity(trunk, self.trunk_valid_hw(image_hw), level)
+
     def _sparse_modules(self):
         if not hasattr(self, "_sparse_cache"):
             from .sparse_attention import HANDSparseAttention
@@ -81,31 +91,42 @@ class HANDModel(nn.Module):
         return self.decoder(tokens_in, levels, key_pad, state), c
 
     def parameter_budget(self):
-        """Parameter count per component."""
-        def n(m):
-            return sum(p.numel() for p in m.parameters()) if m is not None else 0
+        """Parameter count per component, for audit/PARAMETER_BUDGET_SEARCH.md."""
+        seen = set()
+
+        def n(*mods):
+            """Unique parameters of the given modules / tensors not attributed to an earlier row (a tensor shared
+            between modules, e.g. K/V, counts once, in the first row that reaches it)."""
+            total = 0
+            for m in mods:
+                if m is None:
+                    continue
+                for p in ([m] if isinstance(m, torch.Tensor) else m.parameters()):
+                    if id(p) not in seen:
+                        seen.add(id(p))
+                        total += p.numel()
+            return total
+
         e, dec, ms = self.encoder, self.decoder, self.msap
         rows = {"stem (block 1 FCN 7x7)": n(e.blocks[0].fcn_in)}
         for i, b in enumerate(e.blocks):
-            rows[f"encoder block {i + 1}"] = n(b) - (rows["stem (block 1 FCN 7x7)"] if i == 0 else 0)
+            rows[f"encoder block {i + 1}"] = n(b)
         rows["scale heads + C_f->d projections"] = n(e.heads)
         rows["fusion level projections"] = n(e.fusion_project)
         rows["embeddings"] = n(dec.embedding)
-        sa = sum(n(l.self_attn) for l in dec.layers)
-        mem = sum(sum(a.memory.memory.numel() for a in l.cross.attn if a.memory is not None) for l in dec.layers)
-        cross = sum(n(l.cross) for l in dec.layers) - mem
-        rows["self attention (6 layers)"] = sa
-        rows["memory matrices (6 layers)"] = mem
-        rows["cross attention projections, memory+sparse branches (6 layers)"] = cross - sum(
-            l.cross.level_weights.numel() for l in dec.layers)
+        rows["self attention (6 layers)"] = n(*[l.self_attn for l in dec.layers])
+        rows["memory matrices (6 layers)"] = n(*[a.memory for l in dec.layers for a in l.cross.attn])
+        rows["fusion weights lambda_l (6 layers)"] = n(*[l.cross.level_weights for l in dec.layers])
+        rows["lambda_mem / lambda_sparse (6 layers)"] = n(*[a.lambda_params for l in dec.layers for a in l.cross.attn])
+        rows["cross attention projections, memory+sparse branches (6 layers)"] = n(*[l.cross for l in dec.layers])
         rows["sparse attention (mask only)"] = 0
-        rows["fusion weights lambda_l (6 layers)"] = sum(l.cross.level_weights.numel() for l in dec.layers)
-        rows["FFN (6 layers)"] = sum(n(l.ffn) for l in dec.layers)
-        rows["LayerNorm (6 layers)"] = sum(n(l.norm1) + n(l.norm2) + n(l.norm3) for l in dec.layers)
+        rows["FFN (6 layers)"] = n(*[l.ffn for l in dec.layers])
+        rows["LayerNorm (6 layers)"] = n(*[m for l in dec.layers for m in (l.norm1, l.norm2, l.norm3)])
         rows["complexity network phi"] = n(getattr(ms, "estimator", None))
         rows["complexity gate W_g"] = n(getattr(ms, "gate", None))
-        rows["MSAP scaling + document context"] = n(ms) - rows["complexity network phi"] - rows["complexity gate W_g"]
+        rows["MSAP scaling + document context"] = n(ms)
         rows["output head"] = n(dec.output)
-        rows["TOTAL"] = n(self)
+        rows["other"] = n(self)                                   # anything not listed above (expected 0)
+        rows["TOTAL"] = sum(p.numel() for p in {id(p): p for p in self.parameters()}.values())
         assert sum(v for k, v in rows.items() if k != "TOTAL") == rows["TOTAL"], rows
         return rows

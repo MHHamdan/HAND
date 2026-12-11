@@ -30,6 +30,7 @@ from PIL import Image
 from hand.basic.metric_manager import format_string_for_cer
 from hand_paper_v1.analysis.factorized_pipeline import crop
 from hand_paper_v1.analysis.freerun_diagnosis import align_lines
+from hand_paper_v1.analysis.layout_stream import oracle_stream, relayout, serialize, strip_tokens
 from hand_paper_v1.analysis.line_ensemble import ensemble_decode, set_line_cap
 from hand_paper_v1.analysis.page_factorized import FROZEN_REC, metrics, neutral, ref_lines, sdi
 from hand_paper_v1.datasets.read2016 import FORMATTED, load_charset, pad_images, set_canvas
@@ -44,7 +45,11 @@ DOUBLE = os.path.join(FORMATTED, "READ_2016_double_page_sem_dan")
 SINGLE = os.path.join(FORMATTED, "READ_2016_page_sem_dan")
 V2 = json.load(open(os.path.join(ROOT, "experiments", "paragraph_recovery", "frozen", "PAGE_RECOVERY_V2.json")))
 V2_LOC = [m["path"] for m in V2["localizer"]["members"]]
+if os.environ.get("HAND_LOCALIZERS"):             # localiser ensemble override (comma list); PAGE_RECOVERY_V2 otherwise
+    V2_LOC = [p.strip() for p in os.environ["HAND_LOCALIZERS"].split(",") if p.strip()]
 V2_THR = V2["localizer"]["threshold"]
+if os.environ.get("HAND_LOC_THR"):               # localiser threshold override; 0.8 otherwise
+    V2_THR = float(os.environ["HAND_LOC_THR"])
 GUTTER_BAND = 0.35
 TRIPLE = os.path.join(FORMATTED, "READ_2016_triple_page_sem_dan")   # hand_v2/data/format_read_dan_splits.py --levels triple_page
 TRIPLE_WIDTH = (1044, 1321)   # page-width constraint: TRAIN triple pages (page_train scans) 1,084-1,281 px +- 40
@@ -72,7 +77,7 @@ def triple_items(split):
     triple_valid = official validation triples."""
     g = pickle.load(open(os.path.join(TRIPLE, "labels.pkl"), "rb"))["ground_truth"]
     prov = json.load(open(os.path.join(TRIPLE, "provenance.json")))
-    base = "valid" if split == "triple_valid" else "train"
+    base = {"triple_valid": "valid", "triple_test": "test"}.get(split, "train")
     held = set(json.load(open(os.path.join(INTERNAL_SPLIT_DIR, "paragraph_internal_dev_document_holdout.json")))["held_out_scans"])
     out = []
     for n in sorted(g[base], key=lambda n: int(n.split("_")[1].split(".")[0])):
@@ -100,7 +105,7 @@ def double_items(split):
     double_train = TRAIN spreads of page_train pages; double_valid = official validation spreads."""
     g = pickle.load(open(os.path.join(DOUBLE, "labels.pkl"), "rb"))["ground_truth"]
     s = pickle.load(open(os.path.join(SINGLE, "labels.pkl"), "rb"))["ground_truth"]
-    base = "valid" if split == "double_valid" else "train"
+    base = {"double_valid": "valid", "double_test": "test"}.get(split, "train")
     keep = None
     if base == "train":
         from hand_paper_v1.localizer.pages import page_items
@@ -126,7 +131,8 @@ def shift(b, dx):
 
 
 class System:
-    def __init__(self, dev, line_cap=True):
+    def __init__(self, dev, line_cap=True, layout_rule="frozen"):
+        self.layout_rule = layout_rule
         self.cs, self.dev = load_charset(), dev
         self.models, cfg0 = [], None
         for p in FROZEN_REC:
@@ -143,6 +149,7 @@ class System:
         if line_cap:
             set_line_cap(V2["d038"]["r_cap"], V2["d038"]["margin"])
         self.cap = {"crops": 0, "max_out_len": 0, "activations": 0, "global_400_hits": 0}
+        self.scores, self.last_stream = [], None
 
     @torch.no_grad()
     def localize(self, rgb):
@@ -170,6 +177,8 @@ class System:
             x, hw = pad_images(ims, "line")
             ids = ensemble_decode(self.models, [x.to(self.dev)] * len(self.models), hw, "line")
             out += ["".join(self.cs[t] for t in s) for s in ids]
+            if getattr(ensemble_decode, "want_scores", False):
+                self.scores += ensemble_decode.last_scores
             self.cap["crops"] += len(ids)
             self.cap["max_out_len"] = max([self.cap["max_out_len"]] + [len(s) for s in ids])
             self.cap["global_400_hits"] += sum(len(s) >= 400 for s in ids)
@@ -179,12 +188,23 @@ class System:
     def page(self, rgb):
         """Fixed page system on one image -> (text, ordered boxes, line texts)."""
         boxes = self.localize(rgb)
-        boxes, _ = ro([dict(b) for b in boxes], rgb.shape[1], rgb.shape[0])
+        raw = [dict(b) for b in boxes]
+        boxes, _ = ro(raw, rgb.shape[1], rgb.shape[0])
         blocks = ro.last_blocks
+        self.scores = []
         txt = self.ocr([crop(rgb, b) for b in boxes])
         s = ""
         for k, t in enumerate(txt):
             s += ("" if k == 0 else ("\n" if blocks[k] == blocks[k - 1] else "")) + t
+        if getattr(ensemble_decode, "want_scores", False):              # layout stream of this page (same assignments)
+            if self.layout_rule == "frozen":
+                self.last_stream = serialize(txt, ro.last_layout if boxes else [], blocks if boxes else [], self.scores)
+            else:                                    # same lines / texts / confidences, rule's structure
+                pos = {id(b): k for k, b in enumerate(boxes)}
+                ix = [pos[id(b)] for b in raw]
+                rt, rs, rl_, rb = relayout(raw, [txt[k] for k in ix], [self.scores[k] for k in ix] if self.scores else None,
+                                           rgb.shape[1], rgb.shape[0], self.layout_rule)
+                self.last_stream = serialize(rt, rl_, rb, rs)
         return s, boxes, txt
 
     def gt_page(self, rgb, page_text, lines):
@@ -195,7 +215,14 @@ class System:
             pool.setdefault(t, []).append(k)
         order = [pool[l["text"]].pop(0) if pool.get(l["text"]) else 10 ** 6 for l in lines]
         gidx = sorted(range(len(lines)), key=lambda j: order[j])
+        self.scores = []
         txt = self.ocr([crop(rgb, lines[j]) for j in gidx])
+        if getattr(ensemble_decode, "want_scores", False):              # oracle stream: reference structure, OCR text
+            by_ref, sc_ref = [None] * len(rl), [None] * len(rl)
+            for t, sc_, j in zip(txt, self.scores, gidx):
+                if order[j] < len(rl):
+                    by_ref[order[j]], sc_ref[order[j]] = t, sc_
+            self.last_stream = oracle_stream(page_text, by_ref, sc_ref)
         regs = [rl[order[j]][1] if order[j] < len(rl) else -1 for j in gidx]
         s = ""
         for k, (t, r) in enumerate(zip(txt, regs)):
@@ -205,18 +232,26 @@ class System:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--split", default="double_dev", choices=["double_dev", "double_train", "double_valid",
-                                                              "triple_dev", "triple_train", "triple_valid"])
+    ap.add_argument("--split", default="double_dev", choices=["double_dev", "double_train", "double_valid", "double_test",
+                                                              "triple_dev", "triple_train", "triple_valid", "triple_test"])
     ap.add_argument("--name", required=True)
     ap.add_argument("--modes", default="O1,O2,D2A,D2B")
+    ap.add_argument("--layout-stream", action="store_true",
+                    help="D-042: also emit layout-token predictions per mode and score LOER / mAP-CER")
+    ap.add_argument("--layout-rule", default="frozen", help="D-043 section-structure rule of the layout stream")
     a = ap.parse_args()
+    ensemble_decode.want_scores = a.layout_stream
     modes = a.modes.split(",")
     dev = torch.device("cuda")
-    sysm = System(dev)
+    sysm = System(dev, layout_rule=a.layout_rule)
     triple = a.split.startswith("triple")
+    from hand_paper_v1.analysis.final_test import require_final_test
+    require_final_test(a.split, "triple_page" if triple else "double_page")
     items = triple_items(a.split) if triple else double_items(a.split)
     modes = [{"T3A": "D2A", "T3B": "D2B"}.get(m, m) for m in modes]       # same code paths, triple names in output
     P = {m: [] for m in modes}
+    LS = {m: [] for m in modes}                          # layout streams per mode
+    LSC = {m: [] for m in modes}
     G = []
     loc = {m: {"tp": 0, "gt": 0, "pred": 0, "count_ok": 0} for m in modes if m != "O1"}
     text_err = {m: {"missing_lines": 0, "extra_lines": 0, "chars_deleted": 0, "chars_inserted": 0, "inversions": 0}
@@ -241,19 +276,33 @@ def main():
         for m in modes:
             ge = [0] + gt_b + [W]
             if m == "O1":
-                s = "".join(sysm.gt_page(rgb[:, ge[k]:ge[k + 1]], pg["text"], [shift(l, -ge[k]) for l in pg["lines"]])
-                            for k, pg in enumerate(it["pages"]))
+                s, ls, lsc = "", "", []
+                for k, pg in enumerate(it["pages"]):
+                    s += sysm.gt_page(rgb[:, ge[k]:ge[k + 1]], pg["text"], [shift(l, -ge[k]) for l in pg["lines"]])
+                    if a.layout_stream:
+                        ls += sysm.last_stream[0]; lsc += sysm.last_stream[1]
                 P[m].append(s)
+                if a.layout_stream:
+                    LS[m].append(ls); LSC[m].append(lsc)
                 continue
+            ls, lsc = "", []
             if m == "D2A":
                 s, boxes, txt = sysm.page(rgb)
+                if a.layout_stream:
+                    ls, lsc = sysm.last_stream
             else:
                 e = ge if m == "O2" else edges
                 s, boxes, txt = "", [], []
                 for k in range(len(e) - 1):                  # pages independently, concatenated in document order
                     sk, bk, tk = sysm.page(rgb[:, e[k]:e[k + 1]])
                     s, boxes, txt = s + sk, boxes + [shift(b, e[k]) for b in bk], txt + tk
+                    if a.layout_stream:
+                        ls += sysm.last_stream[0]; lsc += sysm.last_stream[1]
             P[m].append(s)
+            if a.layout_stream:
+                if a.layout_rule == "frozen":
+                    assert strip_tokens(ls) == s, "layout stream must strip to the frozen text prediction"
+                LS[m].append(ls); LSC[m].append(lsc)
             mt = match(boxes, gt_all)
             L = loc[m]; L["tp"] += len(mt); L["gt"] += len(gt_all); L["pred"] += len(boxes); L["count_ok"] += len(boxes) == len(gt_all)
             line_texts[m] = txt
@@ -275,7 +324,8 @@ def main():
     f0 = lambda s: format_string_for_cer(neutral(s), None)
     out = {"split": a.split, "spreads": len(items), "pages": 2 * len(items),
            "source_pages": {it["name"]: it["source_pages"] for it in items},
-           "frozen": "PAGE_RECOVERY_V2", "localizers": V2_LOC, "thr": V2_THR, "recognizers": FROZEN_REC,
+           "frozen": "PAGE_RECOVERY_V2" if not os.environ.get("HAND_LOCALIZERS") else "PAGE_RECOVERY_V2 + HAND_LOCALIZERS override (D-045)",
+           "localizers": V2_LOC, "thr": V2_THR, "recognizers": FROZEN_REC,
            "gutter_rule": f"argmin column mean over [{GUTTER_BAND}, {1 - GUTTER_BAND}] x width",
            "modes": {}, "page_split": {"errors_px": [e for r in split_log for e in r["error_px"]],
                                        "max_abs_error_px": max(abs(e) for r in split_log for e in r["error_px"]),
@@ -292,6 +342,12 @@ def main():
                               "exact_line_count": L["count_ok"] / len(items), "missed": L["gt"] - L["tp"], "extra": L["pred"] - L["tp"]}
         r["per_spread"] = [{"spread": it["name"], "edits": editdistance.eval(f0(p), f0(g)), "ref_chars": len(f0(g))}
                            for it, p, g in zip(items, P[m], G)]
+        if a.layout_stream:
+            from hand_paper_v1.metrics.layout import layout_metrics
+            r["layout"] = {"rule": a.layout_rule, "note": "D-042/D-043; confidences = ensemble mean softmax prob of the emitted symbol"
+                                   + ("; O1 = oracle: reference structure with OCR text" if m == "O1" else ""),
+                           "scored": layout_metrics(LS[m], G, LSC[m]), "scores_1": layout_metrics(LS[m], G, None),
+                           "stream_text": metrics([strip_tokens(x) for x in LS[m]], G)}
         out["modes"][rename(m)] = r
         print(rename(m), json.dumps({k: v for k, v in r.items() if k != "per_spread"}), flush=True)
     os.makedirs(os.path.join(ROOT, "experiments", "paragraph_recovery", "eval"), exist_ok=True)
@@ -299,6 +355,10 @@ def main():
     os.makedirs(os.path.join(ROOT, "outputs", "arxiv_v1_reconstruction", "valid_preds"), exist_ok=True)
     json.dump({"gts": G, **{rename(m): v for m, v in P.items()}}, open(os.path.join(ROOT, "outputs", "arxiv_v1_reconstruction", "valid_preds",
                                                  f"{a.name}_{a.split}.json"), "w"), ensure_ascii=False)
+    if a.layout_stream:
+        json.dump({"gts": G, **{rename(m): {"layout": LS[m], "scores": LSC[m]} for m in modes}},
+                  open(os.path.join(ROOT, "outputs", "arxiv_v1_reconstruction", "valid_preds", f"{a.name}_{a.split}_layout.json"), "w"),
+                  ensure_ascii=False)
 
 
 if __name__ == "__main__":

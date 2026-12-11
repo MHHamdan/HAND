@@ -1,7 +1,7 @@
-"""Load configs/arxiv_v1_read2016.yaml: every leaf must carry a provenance tag.
+"""Load configs/arxiv_v1_read2016.yaml (or a D-048 per-corpus config): every leaf must carry a provenance tag.
 
     cfg, prov = load_config(path)      # cfg: plain values; prov: {"a.b.c": {provenance, reason, ...}}
-    python -m hand_paper_v1.config      # validate and write configs/arxiv_v1_read2016.provenance.json
+    python -m hand_paper_v1.config [CONFIG]   # validate and write <config>.provenance.json (default READ 2016)
 """
 import hashlib
 import json
@@ -88,13 +88,15 @@ def ablation_overrides(args):
 
 
 def main():
-    _, prov = load_config()
-    out = DEFAULT.replace(".yaml", ".provenance.json")
+    import sys
+    path = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT   # D-048: per-corpus configs
+    _, prov = load_config(path)
+    out = path.replace(".yaml", ".provenance.json")
     counts = {}
     for v in prov.values():
         counts[v["provenance"]] = counts.get(v["provenance"], 0) + 1
     with open(out, "w", encoding="utf-8") as f:
-        json.dump({"config": os.path.relpath(DEFAULT, ROOT), "config_sha256": config_sha256(),
+        json.dump({"config": os.path.relpath(path, ROOT), "config_sha256": config_sha256(path),
                    "counts": dict(sorted(counts.items())), "entries": prov}, f, indent=1, ensure_ascii=False)
     print(json.dumps(dict(sorted(counts.items())), indent=1))
     print("wrote", out)

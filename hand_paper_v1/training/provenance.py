@@ -26,7 +26,7 @@ def _git(*args):
 
 
 def run_provenance(config_path, manifest_path, seed, extra=None):
-    status = _git("status", "--porcelain", "--", "hand_paper_v1", "configs/arxiv_v1_read2016.yaml")
+    status = _git("status", "--porcelain", "--", "hand_paper_v1", os.path.relpath(config_path, ROOT))
     return {
         "label": "ARXIV_V1_RECONSTRUCTION",
         "git_commit": _git("rev-parse", "HEAD"),

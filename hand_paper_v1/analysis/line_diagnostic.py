@@ -16,12 +16,12 @@ import Levenshtein
 import numpy as np
 import torch
 
-from hand_paper_v1.config import load_config
+from hand_paper_v1.config import DEFAULT as DEFAULT_CFG, load_config
 from hand_paper_v1.datasets.read2016 import READ2016Level, collate, load_charset
 from hand_paper_v1.inference.decoder import greedy_decode
 from hand_paper_v1.metrics.text import text_metrics
 from hand_paper_v1.models.hand import HANDModel
-from hand_paper_v1.training.ctc_pretrain import HANDCTCLineModel, ctc_greedy
+from hand_paper_v1.training.ctc_pretrain import HANDCTCLineModel, ctc_greedy, ctc_output_text
 from hand_paper_v1.training.provenance import ROOT, sha256_file
 from hand_paper_v1.training.teacher_forcing import sampling_probability
 
@@ -54,10 +54,11 @@ def main():
     ap.add_argument("--cap", type=int, default=400)
     ap.add_argument("--canvas", type=int, nargs=2, default=None, metavar=("H", "W"),
                     help="decode on a fixed line canvas (D-028) instead of the run's own padding protocol")
+    ap.add_argument("--config", default=None, help="D-048: config for a --ctc checkpoint (default READ 2016); a --hand "
+                                                   "checkpoint carries its own")
     a = ap.parse_args()
-    cfg, _ = load_config()
+    cfg, _ = load_config(*([a.config] if a.config else []))
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    cs = load_charset()
     if a.hand:
         ck = torch.load(a.hand, map_location="cpu", weights_only=False)
         cfg = ck.get("config", cfg)                      # the run's own config (assumption-study overrides)
@@ -65,7 +66,9 @@ def main():
         ck = torch.load(a.ctc, map_location="cpu", weights_only=False)
         run_cfg = os.path.join(os.path.dirname(a.ctc), "config.json")
         if os.path.exists(run_cfg):                      # the run's own overrides (e.g. encoder widths)
-            cfg, _ = load_config(overrides=json.load(open(run_cfg)).get("overrides"))
+            rc = json.load(open(run_cfg))
+            cfg, _ = load_config(rc.get("args", {}).get("config") or a.config or DEFAULT_CFG, overrides=rc.get("overrides"))
+    cs = load_charset(cfg)                               # the run's corpus
     from hand_paper_v1.datasets.read2016 import set_canvas
     if a.canvas:
         cfg = {**cfg, "data": {**cfg["data"], "canvas": {"line": list(a.canvas)}}}
@@ -98,7 +101,8 @@ def main():
         with torch.no_grad():
             for b in loader:
                 lg, lens = m(b["images"].to(dev), b["image_hw"])
-                preds += ["".join(cs[i] for i in x) for x in ctc_greedy(lg.float().cpu(), lens, m.blank)]
+                preds += [ctc_output_text("".join(cs[i] for i in x), cfg)                # logical order
+                          for x in ctc_greedy(lg.float().cpu(), lens, m.blank)]
                 gts += b["texts"]
     if a.hand:   # training-split CER on 1,000 real lines (every 8th), no augmentation: generalisation gap
         tr = READ2016Level("line", "train", cfg, cs)
@@ -134,7 +138,8 @@ def main():
     json.dump(out, open(os.path.join(d, f"{a.name}.json"), "w"), indent=1, ensure_ascii=False)
     os.makedirs(PREDS, exist_ok=True)
     json.dump({"checkpoint_sha256": out["checkpoint_sha256"], "names": [it["name"] for it in va.items],
-               "scans": [os.path.basename(it["scan_path"]) for it in va.items], "gts": gts, "preds": preds,
+               "scans": [os.path.basename(it["scan_path"]) if "scan_path" in it else it.get("document")
+                         for it in va.items], "gts": gts, "preds": preds,
                "examples_worst": sorted(([Levenshtein.distance(p, g), g, p] for p, g in zip(preds, gts)),
                                         reverse=True)[:8]},
               open(os.path.join(PREDS, f"{a.name}.json"), "w"), ensure_ascii=False)

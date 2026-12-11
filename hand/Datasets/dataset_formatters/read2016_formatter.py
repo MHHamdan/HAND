@@ -33,9 +33,9 @@
 #  knowledge of the CeCILL-C license and that you accept its terms.
 #
 #  Modified by Mohammed Hamdan, 2025-2026, under CeCILL-C Article 5.3.2. The measured
-#  divergence from the pinned upstream commit is listed in NOTICE.md
-#. This file remains governed by CeCILL-C; the repository's top-level
-#  MIT LICENSE does not apply to it.
+#  divergence from the pinned upstream commit is listed in NOTICE.md.
+#  This file remains governed by CeCILL-C; the repository's top-level
+#  Apache-2.0 LICENSE does not apply to it.
 
 from hand.Datasets.dataset_formatters.generic_dataset_formatter import OCRDatasetFormatter
 import os

@@ -1,0 +1,19 @@
+{
+ "name": "triple_page_internal_dev_document_holdout",
+ "created": "2026-11-22",
+ "label": "triple_dev: TRAIN triple_page samples whose source scans are all page_dev scans (Seite0320-0354)",
+ "dev_internal": [
+  "train_105.jpeg",
+  "train_106.jpeg",
+  "train_107.jpeg",
+  "train_108.jpeg",
+  "train_109.jpeg",
+  "train_110.jpeg",
+  "train_111.jpeg",
+  "train_112.jpeg",
+  "train_113.jpeg",
+  "train_114.jpeg",
+  "train_115.jpeg"
+ ],
+ "dev_count": 11
+}

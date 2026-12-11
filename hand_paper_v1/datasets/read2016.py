@@ -1,15 +1,18 @@
 """READ 2016 samples for the five arXiv v1 levels, on the reconstructed Table V splits.
 
-Sources (all 150 dpi, DAN's READ 2016 construction):
-  line         cropped from the raw 300-dpi scan by the TextLine box, halved (PIL bilinear), as DAN's
+Sources (all 150 dpi, DAN's READ 2016 construction, see audit/READ2016_ARXIV_V1_DATA_RECONSTRUCTION.md):
+  line cropped from the raw 300-dpi scan by the TextLine box, halved (PIL bilinear), as DAN's
                `format_read2016_line`; order = the v1 split manifest
-  paragraph    formatted/READ_2016_paragraph_dan
-  single_page  formatted/READ_2016_page_sem_dan
-  double_page  formatted/READ_2016_double_page_sem_dan
-  triple_page  ARXIV_V1_TRIPLE_RECONSTRUCTION: the manifest's three scans, their single-page images
+  paragraph formatted/READ_2016_paragraph_dan
+  single_page formatted/READ_2016_page_sem_dan
+  double_page formatted/READ_2016_double_page_sem_dan
+  triple_page ARXIV_V1_TRIPLE_RECONSTRUCTION: the manifest's three scans, their single-page images
                concatenated horizontally (bottom-padded white if heights differ) and their page labels
-               (each "ⓟ ... Ⓟ") concatenated, exactly as DAN builds double pages
+               (each "ⓟ... Ⓟ") concatenated, exactly as DAN builds double pages
 Charset: the 99 symbols of READ_2016_page_sem_dan (89 characters + 10 layout tokens).
+
+ corpus dimension: `data.dataset` READ_2016 (default; everything above, unchanged) | RIMES_2011 | IAM_RWTH
+(line and paragraph levels from formatted/, charset from the corpus' own labels.pkl; hand_paper_v1/datasets/corpora.py).
 """
 import json
 import os
@@ -20,6 +23,7 @@ import numpy as np
 import torch
 from PIL import Image
 
+from hand_paper_v1.datasets import corpora
 from hand_paper_v1.datasets import read2016_v1_splits as splits
 
 ROOT = splits.ROOT
@@ -97,7 +101,7 @@ def materialize_lines(cfg, splits_=("train", "valid", "test")):
 
 
 def line_geometry(img, geo):
-    """Line geometry, applied to every line image (real and synthetic, every split) before augmentation.
+    """ line geometry, applied to every line image (real and synthetic, every split) before augmentation.
     geo: None = native 150-dpi height (DAN); {"scale": s} = both sides x s; {"height": h} = fixed height h,
     aspect ratio kept. PIL bilinear (area-averaging when downscaling)."""
     if not geo:
@@ -136,7 +140,10 @@ def line_window(img, lines, k, rng=random, with_top=False):
     return r + (top, lines[s:e + 1]) if with_top else r
 
 
-def load_charset():
+def load_charset(cfg=None):
+    """READ 2016 charset; with a config whose `data.dataset` is another corpus, that corpus' charset."""
+    if corpora.dataset_of(cfg) != corpora.DEFAULT_DATASET:
+        return corpora.corpus_charset(corpora.dataset_of(cfg))
     return sorted(pickle.load(open(os.path.join(FORMATTED, SETS["single_page"], "labels.pkl"), "rb"))["charset"])
 
 
@@ -151,21 +158,22 @@ class READ2016Level(torch.utils.data.Dataset):
     def __init__(self, level, split, cfg, charset=None, limit=None, synthetic=None, p_synthetic=0.0, augment=False):
         """synthetic: a zero-argument factory returning a SyntheticDocumentGenerator (built lazily inside each
         DataLoader worker); p_synthetic: probability that a training sample is synthetic (Alg. 1 l.10);
-        augment: DAN's augmentation on training images. All three apply to the train split only."""
+        augment: DAN's augmentation (A-36) on training images. All three apply to the train split only."""
         self.level, self.split = level, split
+        self.dataset = corpora.dataset_of(cfg)
         assert split in ("train", "train_core", "train_core_doc", "oof_A_train", "oof_B_train") or (not synthetic and not augment), \
             "synthetic data / augmentation are train-only"
         self.synthetic_factory, self.p_synthetic, self.augment = synthetic, p_synthetic, augment
         self.aug_level = cfg["curriculum"]["augmentation_level"] if augment else None
         self.ink_fade = cfg["curriculum"].get("ink_fade") if augment else None
-        self.aug_fill = cfg["curriculum"].get("aug_fill", "white")                    # augmentation fill colour
-        self.aug_preset = cfg["curriculum"].get("aug_preset", "page")                 # augmentation preset
+        self.aug_fill = cfg["curriculum"].get("aug_fill", "white")                    # R2B-FILL
+        self.aug_preset = cfg["curriculum"].get("aug_preset", "page")                 # R2B-LINEPRESET/AUGMOD/AUGSTR
         self.geometry = cfg["data"].get("line_geometry") if level == "line" else None
         self.margin_right = ((cfg["data"].get("line_crop_margin") or {}).get("right", 0)) if level == "line" else 0
         self.jitter = cfg["data"].get("line_crop_jitter") if (level == "line" and split == "train") else None
         self._jit_pad = None
         self._gen = None
-        # line-count curriculum (shared with DataLoader workers; 0 = whole paragraphs)
+        # paragraph recovery: line-count curriculum (shared with DataLoader workers; 0 = whole paragraphs)
         self.max_lines = None
         if level == "paragraph" and split in ("train", "train_core", "train_core_doc"):
             import multiprocessing as mp
@@ -173,10 +181,10 @@ class READ2016Level(torch.utils.data.Dataset):
         self.photometric = cfg["data"].get("photometric_norm")                       # pn_a / pn_b / pn_c / None
         self.mean = np.array(cfg["data"]["image_mean"], dtype=np.float32)
         self.std = np.array(cfg["data"]["image_std"], dtype=np.float32)
-        self.charset = charset or load_charset()
+        self.charset = charset or load_charset(cfg)
         self.index = {c: i for i, c in enumerate(self.charset)}
         self.items = self._build()
-        if split in OOF_SPLITS:                          # scan-disjoint TRAIN line folds
+        if split in OOF_SPLITS:                          # mT5 recovery: scan-disjoint TRAIN line folds
             d = os.path.join(ROOT, "experiments", "mt5_recovery", "splits")
             parts = split.split("_")                     # oof_A | oof_A_train | oof_A_dev
             if len(parts) == 2:
@@ -184,9 +192,10 @@ class READ2016Level(torch.utils.data.Dataset):
             else:
                 keep_scans = set(json.load(open(os.path.join(d, f"oof_fold_{parts[1].lower()}_{parts[2]}.json")))["scans"])
             self.items = [it for it in self.items if os.path.basename(it["scan_path"]) in keep_scans]
-        elif split in INTERNAL_SPLITS:                   # train_core / dev_internal of TRAIN
+        elif split in INTERNAL_SPLITS:                   # paragraph recovery: train_core / dev_internal of TRAIN
             suffix = "_document_holdout" if split in ("train_core_doc", "dev_document") else ""
-            dev = set(json.load(open(os.path.join(INTERNAL_SPLIT_DIR, f"{level}_internal_dev{suffix}.json")))["dev_internal"])
+            sdir = INTERNAL_SPLIT_DIR if self.dataset == corpora.DEFAULT_DATASET else corpora.splits_dir(self.dataset)
+            dev = set(json.load(open(os.path.join(sdir, f"{level}_internal_dev{suffix}.json")))["dev_internal"])
             keep = (lambda n: n in dev) if split in ("dev_internal", "dev_document") else (lambda n: n not in dev)
             self.items = [it for it in self.items if keep(it["name"])]
         if limit:
@@ -194,6 +203,9 @@ class READ2016Level(torch.utils.data.Dataset):
 
     def _build(self):
         lvl, s = self.level, ("train" if self.split in INTERNAL_SPLITS + OOF_SPLITS else self.split)
+        if self.dataset != corpora.DEFAULT_DATASET:      # RIMES_2011 / IAM_RWTH line and paragraph
+            assert self.split not in OOF_SPLITS, "OOF folds are READ-only"
+            return corpora.build_items(self.dataset, lvl, s)
         if lvl in SETS:
             gt = pickle.load(open(os.path.join(FORMATTED, SETS[lvl], "labels.pkl"), "rb"))["ground_truth"][s]
             names = sorted(gt, key=lambda n: int(n.split("_")[1].split(".")[0]))
@@ -271,15 +283,15 @@ class READ2016Level(torch.utils.data.Dataset):
             boxes_src, top = it.get("lines"), 0
             if k and it.get("lines") and len(it["lines"]) > k:
                 img, text, top, boxes_src = line_window(img, it["lines"], k, with_top=True)
-            if boxes_src and self.level == "paragraph":   # line-box supervision (training only)
+            if boxes_src and self.level == "paragraph":   # recovery: line-box supervision (training only)
                 line_boxes = fractional_boxes(boxes_src, top, img.shape[0], img.shape[1])
         img = line_geometry(img, self.geometry)
         if self.augment:
-            from hand_paper_v1.datasets.augmentation import augment   # augmentation presets
+            from hand_paper_v1.datasets.augmentation import augment   # A-36 presets
             img = augment(img, self.aug_level, self.ink_fade, self.aug_fill, self.aug_preset)
             if img.shape[2] == 1:
                 img = np.repeat(img, 3, axis=2)
-        if self.photometric:                             # per-image photometric normalisation
+        if self.photometric:                             # recovery: per-image photometric normalisation
             from hand_paper_v1.datasets.photometric import apply as photometric
             img = photometric(img if img.shape[2] == 3 else np.repeat(img, 3, axis=2), self.photometric)
         img = (img.astype(np.float32) - self.mean) / self.std
@@ -298,13 +310,13 @@ def bucket(n, m):
     return -(-n // m) * m
 
 
-PAD = {"value": "zero"}   # "zero" (legacy) or "paper" (per-image median, normalised)
+PAD = {"value": "zero"}   # POST_TEST R2B-PADPAPER: "zero" (legacy) or "paper" (per-image median, normalised)
 CANVAS = {}          # `data.canvas`: level -> (H, W) fixed padded size, or a per-image rule dict
                      # {h_multiple, h_min, w_multiple, w_min}; absent = legacy batch-max bucket
 
 
 INTERNAL_SPLITS = ("train_core", "dev_internal", "train_core_doc", "dev_document")
-OOF_SPLITS = ("oof_A", "oof_B", "oof_A_train", "oof_A_dev", "oof_B_train", "oof_B_dev")   # line level, TRAIN only
+OOF_SPLITS = ("oof_A", "oof_B", "oof_A_train", "oof_A_dev", "oof_B_train", "oof_B_dev")   # mT5 recovery, line level, TRAIN only
 # train_core / dev_internal: data/READ_2016/splits/<level>_internal_dev.json (random contiguous blocks);
 # train_core_doc / dev_document: <level>_internal_dev_document_holdout.json (scan-disjoint, last 35 train scans)
 
@@ -330,14 +342,13 @@ def set_canvas(cfg):
 
 
 def own_canvas(rule, h, w):
-    """Per-image canvas: depends only on this image's (h, w)."""
+    """ per-image canvas: depends only on this image's (h, w)."""
     up = lambda n, m: -(-n // m) * m
     return max(rule.get("h_min", 0), up(h, rule["h_multiple"])), max(rule.get("w_min", 0), up(w, rule["w_multiple"]))
 
 
 def fit_to_canvas(img, H, W):
-    """Aspect-preserving bilinear downscale of a (3,h,w) normalised image that exceeds the canvas
-    (train-side only in practice; every validation line fits 192x768)."""
+    """Aspect-preserving bilinear downscale of a (3,h,w) normalised image that exceeds the canvas (train-side only in practice; every validation line fits 192x768)."""
     _, h, w = img.shape
     if h <= H and w <= W:
         return img, False
@@ -387,7 +398,7 @@ def collate(batch, num_symbols):
 
 
 def synthetic_factory(cfg, seed=0, text_split="train"):
-    """Picklable factory for SyntheticDocumentGenerator from training data only (pinned font manifest).
+    """Picklable factory for SyntheticDocumentGenerator from training data only (frozen font manifest).
     text_split: line split whose texts are rendered (an OOF fold renders only its own fold's texts)."""
     return _SynthFactory(cfg, seed, text_split)
 
@@ -401,6 +412,14 @@ class _SynthFactory:
         from hand_paper_v1.datasets.synthetic_documents import SyntheticDocumentGenerator
         cfg = self.cfg
         texts = [it["text"] for it in READ2016Level("line", self.text_split, cfg).items]
+        if corpora.dataset_of(cfg) != corpora.DEFAULT_DATASET:        # the corpus' own training data
+            paras = [{"text": it["text"], "lines": it["lines"]}
+                     for it in READ2016Level("paragraph", "train", cfg).items if it["lines"]]
+            line_gen = SyntheticLineGenerator(os.path.join(ROOT, cfg["pretraining"]["font_manifest"]), texts,
+                                              ranges=cfg["pretraining"]["synthetic_ranges"], seed=self.seed,
+                                              style=cfg["pretraining"]["synthetic_renderer"])
+            return SyntheticDocumentGenerator(line_gen, texts, [], paras, [tuple(cfg["data"]["image_mean"])],
+                                              seed=self.seed)
         pages = list(pickle.load(open(os.path.join(FORMATTED, SETS["single_page"], "labels.pkl"), "rb"))["ground_truth"]["train"].values())
         paras = list(pickle.load(open(os.path.join(FORMATTED, SETS["paragraph"], "labels.pkl"), "rb"))["ground_truth"]["train"].values())
         line_gen = SyntheticLineGenerator(os.path.join(ROOT, cfg["pretraining"]["font_manifest"]), texts,

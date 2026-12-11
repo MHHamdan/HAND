@@ -2,14 +2,22 @@
 
 v1: "G_l generates level-specific handwriting variations using 103 diverse historical fonts. The generator
 reproduces authentic variations in slant, stroke width, and connectivity patterns". Implemented
-variations, and only these: font (from a pinned font manifest), slant (horizontal shear),
+variations, and only these (A-33): font (from a frozen font manifest), slant (horizontal shear),
 stroke width (PIL stroke), connectivity (inter-character spacing, negative = touching glyphs), plus font
 size and ink/background tone as in DAN's printed-line synthesis. Text: READ 2016 *training* lines.
 All parameters below are ASSUMPTION ranges; they are recorded in every run's provenance.
+
+ (Arabic, KHATT): a line containing Arabic letters is rendered by `render_rtl` (R0 only): the text is shaped
+with libraqm (contextual joining forms, lam-alef ligatures, marks) piece by piece, where a piece is a
+part-of-Arabic-word (PAW: letters up to and including one that does not join to the left), a Latin / digit run (drawn
+left to right), a punctuation mark or a space; pieces are placed right to left, and the R0 `spacing` (connectivity)
+is applied between pieces, so it never breaks a joined letter pair. The label stays the logical-order Unicode text.
+Lines without Arabic letters take exactly the previous code path (no extra RNG draw).
 """
 import json
 import os
 import random
+import re
 import unicodedata
 
 import numpy as np
@@ -18,22 +26,23 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from hand_paper_v1.training.provenance import ROOT, sha256_file
 
 PALETTE = os.path.join(ROOT, "experiments", "arxiv_v1_reconstruction", "fonts", "read_train_palette.json")
-# Renderer variants (every range from READ *training* lines). Fonts, texts and
+# Renderer variants (audit/SYNTHETIC_REAL_GAP.md; every range from READ *training* lines). Fonts, texts and
 # labels are identical in all variants.
-#   R0  base renderer: grey ink on grey paper, symmetric slant (the reconstruction default)
-#   R1  R0 geometry + photometry: paper / ink colour of a random training line (ink lightened towards the paper
-#       by t ~ U(0, 0.5)), alpha-composited, Gaussian blur sigma ~ U(0.3, 0.8) px, pixel noise sd 3
-#   R2  R1 + geometry: right-lean slant ~ U(0, 0.9), word spaces scaled by U(0.4, 0.8), baseline random walk
-#       (step sd 0.5 px, clipped to +-0.06 text height), crop to the ink rows + U(0, 3) px vertical pad,
-#       horizontal stretch ~ U(1.2, 2.0)
+# R0 frozen renderer: grey ink on grey paper, symmetric slant (the reconstruction default)
+# R1 R0 geometry + photometry: paper / ink colour of a random training line (ink lightened towards the paper
+# by t ~ U(0, 0.5)), alpha-composited, Gaussian blur sigma ~ U(0.3, 0.8) px, pixel noise sd 3
+# R2 R1 + geometry: right-lean slant ~ U(0, 0.9), word spaces scaled by U(0.4, 0.8), baseline random walk
+# (step sd 0.5 px, clipped to +-0.06 text height), crop to the ink rows + U(0, 3) px vertical pad,
+# horizontal stretch ~ U(1.2, 2.0)
 STYLES = {"R0": {}, "R1": {"t_light": (0.0, 0.5), "blur": (0.3, 0.8), "noise": 3.0},
           "R2": {"t_light": (0.0, 0.5), "blur": (0.3, 0.8), "noise": 3.0, "slant": (0.0, 0.9),
                  "space_scale": (0.4, 0.8), "baseline_step": 0.5, "baseline_max": 0.06, "vpad": (0, 3),
                  "x_stretch": (1.2, 2.0)},
-          # R3 (fonts, texts and labels unchanged): small font, horizontal stretch with stroke thinning, right-lean slant N(29°, 9°), baseline
+          # R3 (W3-B; audit/.md §5.1 setting G2; fonts, texts and labels
+          # unchanged): small font, horizontal stretch with stroke thinning, right-lean slant N(29°, 9°), baseline
           # walk, two unlabelled neighbour lines, real-crop framing, palette ink lightening, scanner blur, paper
-          # texture and bleed-through. Not a blind v1 reconstruction choice: the t_light upper bound 0.35 was
-          # informed by validation-split statistics.
+          # texture and bleed-through. Classification: (not a blind v1
+          # reconstruction choice): the t_light upper bound 0.35 was informed by validation statistics (audit §5.3)
           "R3": {"font_size": (20, 32), "stroke": 1, "spacing": (-2, 1), "space_scale": (0.5, 0.9),
                  "x_stretch": (1.6, 2.3), "slant_deg": (29.0, 9.0, 0.0, 45.0), "baseline_step_xh": 0.08,
                  "baseline_max_xh": 0.25, "neighbour_xh": (2.7, 3.4), "crop_xh": (3.8, 5.6),
@@ -56,10 +65,45 @@ def clusters(text):
     return out
 
 
+_ARABIC = re.compile("[\u0600-\u06FF]")
+_ARABIC_LETTER = re.compile("[\u0620-\u064A\u066E-\u06D3\u06D5\u0640]")
+# Arabic letters that join only to the right (or not at all): a PAW ends after them
+_NO_LEFT_JOIN = set("\u0621\u0622\u0623\u0624\u0625\u0627\u0629\u062F\u0630\u0631\u0632\u0648\u0649\u0671\u0672"
+                    "\u0673\u0675\u0676\u0677\u0688\u0689\u068A\u068B\u068C\u068D\u068E\u068F\u0690\u0691"
+                    "\u0692\u0693\u0694\u0695\u0696\u0697\u0698\u0699\u06C0\u06C3\u06C4\u06C5\u06C6\u06C7"
+                    "\u06C8\u06C9\u06CA\u06CB\u06CD\u06CF\u06D2\u06D3\u06D5")
+_LTR_RUN = re.compile("[0-9A-Za-z]")
+
+
+def rtl_pieces(text):
+    """Logical-order pieces of a right-to-left line: [(string, direction)]. Marks (category Mn) stay with the
+    preceding piece; a PAW ends after a non-left-joining letter; Latin letters / digits form left-to-right runs."""
+    out = []
+    for c in text:
+        if out and unicodedata.category(c) == "Mn":
+            out[-1][0] += c
+            continue
+        if _ARABIC_LETTER.match(c):
+            prev = out[-1] if out else None
+            if prev and prev[2] == "paw" and not prev[3]:
+                prev[0] += c
+                prev[3] = c in _NO_LEFT_JOIN
+            else:
+                out.append([c, "rtl", "paw", c in _NO_LEFT_JOIN])
+        elif _LTR_RUN.match(c):
+            if out and out[-1][2] == "ltr":
+                out[-1][0] += c
+            else:
+                out.append([c, "ltr", "ltr", True])
+        else:
+            out.append([c, "rtl", "other", True])
+    return [(p[0], p[1]) for p in out]
+
+
 class SyntheticLineGenerator:
     def __init__(self, font_manifest, texts, ranges=None, seed=0, style="R0"):
         m = json.load(open(font_manifest))
-        if "source" in m:     # pinned Google Fonts reconstruction: paths relative to the pinned snapshot
+        if "source" in m:     # frozen Google Fonts reconstruction: paths relative to the pinned snapshot
             root = os.environ.get("HAND_GOOGLE_FONTS", os.path.expanduser("~/fonts_snapshots/google-fonts-8e770576"))
             self.fonts = [os.path.join(root, f["path"]) for f in m["fonts"]]
             self.stroke_max = {p: f.get("stroke_max", 1) for p, f in zip(self.fonts, m["fonts"])}
@@ -88,6 +132,10 @@ class SyntheticLineGenerator:
         return self.render(text), text
 
     def render(self, text):
+        if _ARABIC.search(text):                            # Arabic lines (KHATT); no effect on other corpora
+            if self.style != "R0":
+                raise NotImplementedError(f"right-to-left rendering is implemented for R0 only, not {self.style}")
+            return self.render_rtl(text)
         if self.style == "R3":
             return self.render_r3(text)
         if self.style != "R0":
@@ -111,6 +159,47 @@ class SyntheticLineGenerator:
             d.text((x, pad + stroke), c, font=font, fill=ink, stroke_width=stroke, stroke_fill=ink)
             x += cw + spacing
         slant = g.uniform(*r["slant"])                     # horizontal shear = slant
+        extra = int(abs(slant) * h) + 1
+        img = img.transform((img.width + extra, h), Image.AFFINE,
+                            (1, slant, -extra if slant > 0 else 0, 0, 1, 0), fillcolor=paper)
+        arr = np.array(img)
+        return np.stack([arr] * 3, -1)
+
+    def _font_raqm(self, path, size):
+        key = (path, size, "raqm")
+        if key not in self._cache:
+            self._cache[key] = ImageFont.truetype(path, size, layout_engine=ImageFont.Layout.RAQM)
+        return self._cache[key]
+
+    def render_rtl(self, text):
+        """R0 for a right-to-left (Arabic) line: same parameter draws in the same order as `render`, shaped pieces
+        placed from the right edge leftwards."""
+        r, g = self.r, self.rng
+        path = g.choice(self.fonts)
+        font = self._font_raqm(path, g.randint(*r["font_size"]))
+        spacing, stroke = g.randint(*r["spacing"]), g.randint(*r["stroke"])
+        stroke = min(stroke, self.stroke_max.get(path, stroke))
+        ink, paper = g.randint(*r["ink"]), g.randint(*r["paper"])
+        pieces = rtl_pieces(text)
+        widths = [font.getlength(p, direction=d) for p, d in pieces]
+        asc, desc = font.getmetrics()
+        top, bottom = 0, asc + desc                          # marks may reach above the ascender / below the descender
+        for p, d in pieces:
+            if p.strip():
+                b = font.getbbox(p, direction=d)
+                top, bottom = min(top, b[1]), max(bottom, b[3])
+        pad = g.randint(*r["pad"])
+        w = int(sum(widths) + spacing * max(0, len(pieces) - 1) + 2 * pad + 2 * stroke) + 1
+        h = int(bottom - top) + 2 * pad + 2 * stroke
+        img = Image.new("L", (max(w, 8), h), paper)
+        d = ImageDraw.Draw(img)
+        x, y = w - pad - stroke, pad + stroke - top
+        for (p, dr), pw in zip(pieces, widths):             # right to left in logical order
+            x -= pw
+            if p.strip():
+                d.text((x, y), p, font=font, fill=ink, stroke_width=stroke, stroke_fill=ink, direction=dr)
+            x -= spacing
+        slant = g.uniform(*r["slant"])
         extra = int(abs(slant) * h) + 1
         img = img.transform((img.width + extra, h), Image.AFFINE,
                             (1, slant, -extra if slant > 0 else 0, 0, 1, 0), fillcolor=paper)
@@ -186,7 +275,7 @@ class SyntheticLineGenerator:
         path = g.choice(self.fonts)
         size = g.randint(*s["font_size"])
         font = self._font(path, size)
-        xh = 0.45 * size + 1.9                                   # fitted x-height of the pinned fonts
+        xh = 0.45 * size + 1.9                                   # audit fit: x-height of the frozen fonts
         stroke = min(s["stroke"], self.stroke_max.get(path, s["stroke"]))
         spacing, space_k = g.randint(*s["spacing"]), g.uniform(*s["space_scale"])
         main, base = self._r3_mask(text, font, stroke, spacing, space_k, xh)
@@ -217,7 +306,7 @@ class SyntheticLineGenerator:
         ink_w = (cols[-1] + 1) if len(cols) else main.shape[1]
         ang = float(np.clip(g.gauss(s["slant_deg"][0], s["slant_deg"][1]), s["slant_deg"][2], s["slant_deg"][3]))
         sh = float(np.tan(np.radians(ang)))
-        room = s["max_width"] - s["lpad"][1] - s["rpad"][1] - sh * canvas.shape[0]   # canvas-overflow cap
+        room = s["max_width"] - s["lpad"][1] - s["rpad"][1] - sh * canvas.shape[0]   # canvas-overflow cap (§5.1)
         k = max(1.0, min(g.uniform(*s["x_stretch"]), room / max(1, ink_w)))
         img = Image.fromarray((canvas * 255).astype(np.uint8)).resize((max(8, int(canvas.shape[1] * k)), canvas.shape[0]),
                                                                       Image.BILINEAR)

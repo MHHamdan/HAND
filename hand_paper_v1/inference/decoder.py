@@ -47,7 +47,10 @@ def _repeating(seq, nl, k):
 
 
 @torch.no_grad()
-def greedy_decode(model, images, image_hw, level, max_tokens=3000, epoch=10 ** 9, newline_id=None):
+def greedy_decode(model, images, image_hw, level, max_tokens=3000, epoch=10 ** 9, newline_id=None,
+                  return_scores=False):
+    """Returns (token lists, complexity); with return_scores also the per-token max softmax probability lists
+    (confidence of each emitted symbol, used to order regions for mAP_CER as in DAN's harness)."""
     model.eval()
     dec = model.decoder
     from hand_paper_v1.models.hierarchical_fusion import HANDCombinedCrossAttention
@@ -59,6 +62,7 @@ def greedy_decode(model, images, image_hw, level, max_tokens=3000, epoch=10 ** 9
     tokens = torch.full((B, 1), dec.sot, dtype=torch.long, device=images.device)
     done = torch.zeros(B, dtype=torch.bool, device=images.device)
     out = [[] for _ in range(B)]
+    scores = [[] for _ in range(B)]
     caps = _caps(model, image_hw, level, max_tokens)
     rep = LENGTH_CAP["repeat_lines"]
     newline_id = LENGTH_CAP.get("newline") if newline_id is None else newline_id
@@ -67,6 +71,7 @@ def greedy_decode(model, images, image_hw, level, max_tokens=3000, epoch=10 ** 9
     for _ in range(max(caps)):
         logits = dec.step(last, cache, levels, key_pad, state)
         nxt = logits.argmax(-1)
+        conf = logits.float().softmax(-1).max(-1).values if return_scores else None
         last = nxt[:, None]
         for i in range(B):
             if not done[i]:
@@ -74,13 +79,15 @@ def greedy_decode(model, images, image_hw, level, max_tokens=3000, epoch=10 ** 9
                     done[i] = True
                 else:
                     out[i].append(nxt[i].item())
+                    if conf is not None:
+                        scores[i].append(conf[i].item())
                     if len(out[i]) >= caps[i] or (rep and newline_id is not None and _repeating(out[i], newline_id, rep)):
                         done[i] = True
         if done.all():
             break
     for a in attns:
         a.kv_memo = None
-    return out, c
+    return (out, c, scores) if return_scores else (out, c)
 
 
 @torch.no_grad()

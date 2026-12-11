@@ -1,13 +1,13 @@
 """HAND decoder, arXiv v1 Sec. III-B, Eq. 8-17, Fig. 1 ("Decoder block (6x)").
 
 Each of the 6 layers (PAPER):
-    x = LN(x + MaskedSelfAttn(x))                                   Eq. 9, 15  (causal, no window)
-    c = sum_l lambda_l CombinedCrossAttn_l(x, f^1D_l)               Eq. 10-14, 29 (memory+sparse, omega(C))
-    c = c * alpha(C)                                                Alg. 3 l.9 (MSAP enabled)
-    x = LN(x + c)                                                   Eq. 15
-    x = LN(x + PFFN(x))                                             Eq. 15-16
+    x = LN(x + MaskedSelfAttn(x)) Eq. 9, 15 (causal, no window)
+    c = sum_l lambda_l CombinedCrossAttn_l(x, f^1D_l) Eq. 10-14, 29 (memory+sparse, omega(C))
+    c = c * alpha(C) Alg. 3 l.9 (MSAP enabled)
+    x = LN(x + c) Eq. 15
+    x = LN(x + PFFN(x)) Eq. 15-16
 Output: p_t = softmax(W_out h_t + b_out) (Eq. 17). Input: adaptive query (Eq. 27, MSAP) which reduces to
-E(y_{t-1}) + PE^1D(t) (Eq. 8) when MSAP is disabled. d, heads, d_ff and sub-layer dropout 0.1: reconstructed assumptions.
+E(y_{t-1}) + PE^1D(t) (Eq. 8) when MSAP is disabled. d, heads, d_ff: A-13. Sub-layer dropout 0.1: A-13.
 """
 import torch
 import torch.nn.functional as F
@@ -28,7 +28,8 @@ class HANDDecoderLayer(nn.Module):
             return HANDCombinedCrossAttention(
                 d, h, at["memory_slots"], {"pattern": at["sparse_pattern"], "window": at["sparse_window"],
                                            "stride": at["sparse_stride"]},
-                at["lambda_mem"], at["lambda_sparse"], at["use_memory"], at["use_sparse"], p)
+                at["lambda_mem"], at["lambda_sparse"], at["use_memory"], at["use_sparse"], p,
+                at.get("lambda_learnable", False))
         self.cross = HANDHierarchicalFusion(num_levels, make, fu["share_attention_weights"])
         self.ffn = nn.Sequential(nn.Linear(d, dc["d_ff"]), nn.ReLU(), nn.Dropout(p), nn.Linear(dc["d_ff"], d))
         self.norm1, self.norm2, self.norm3 = nn.LayerNorm(d), nn.LayerNorm(d), nn.LayerNorm(d)
@@ -91,11 +92,11 @@ class HANDDecoder(nn.Module):
                 for a, a0 in zip(layer.cross.attn, self.layers[0].cross.attn):
                     a.k_proj, a.v_proj = a0.k_proj, a0.v_proj
         self.output = nn.Linear(d, num_symbols + 1)   # charset + <eot>
-        self.use_doc_pe = bool(dc.get("doc_pe"))       # Faster-DAN document positional encoding
+        self.use_doc_pe = bool(dc.get("doc_pe"))       # recovery: Faster-DAN document positional encoding
         self.newline_id = None
 
     def doc_pe(self, history):
-        """Faster-DAN document positional encoding [PE_{d/2}(line); PE_{d/2}(index in line)] for every
+        """recovery: Faster-DAN document positional encoding [PE_{d/2}(line); PE_{d/2}(index in line)] for every
         position of `history` (B, T) (the full decoder input so far)."""
         from .positional_encoding import sinusoid_1d
         line, idx = doc_indices(history, self.newline_id, self.eot, self.pad)
@@ -103,8 +104,8 @@ class HANDDecoder(nn.Module):
         return torch.cat([sinusoid_1d(line.clamp(min=0, max=10000), h), sinusoid_1d(idx.clamp(min=0, max=10000), h)], -1)
 
     def queries(self, tokens, state, offset=0, history=None):
-        """Eq. 27: q_t = E(y_{t-1}) + alpha(C) P_doc + beta(C) R_t,  R_t = PE^1D(t). With `doc_pe` enabled,
-        R_t is replaced by the Faster-DAN document position of each input token."""
+        """Eq. 27: q_t = E(y_{t-1}) + alpha(C) P_doc + beta(C) R_t, R_t = PE^1D(t) (A-23). With `doc_pe` enabled
+        (recovery), R_t is replaced by the Faster-DAN document position of each input token."""
         T = tokens.shape[1]
         if getattr(self, "use_doc_pe", False):
             full = tokens if history is None else history
@@ -138,13 +139,18 @@ class HANDDecoder(nn.Module):
         T = tokens.shape[1]
         causal = torch.triu(torch.ones(T, T, dtype=torch.bool, device=tokens.device), 1)
         x = self.queries(tokens, state)
+        ckpt = getattr(self, "activation_checkpoint", False) and self.training and torch.is_grad_enabled()
         for layer in self.layers:
-            x = layer(x, levels, key_pad, causal, state)
+            if ckpt:                                  # compute only: recompute each layer in backward
+                from torch.utils.checkpoint import checkpoint
+                x = checkpoint(layer, x, levels, key_pad, causal, state, use_reentrant=False)
+            else:
+                x = layer(x, levels, key_pad, causal, state)
         return self.output(x)   # (B, T, V_out) logits; softmax (Eq. 17) is in the loss / decoding
 
     def step(self, last_token, cache, levels, key_pad, state):
         """Exact incremental decoding: logits for the newest position given `cache` (list of per-layer input
-        histories, updated in place). Equivalent to forward() on the whole prefix (test_architecture)."""
+        histories, updated in place). Equivalent to forward on the whole prefix (test_architecture)."""
         t = cache[0].shape[1] if cache else 0
         if getattr(self, "use_doc_pe", False):                 # token history for the document state
             if t == 0:

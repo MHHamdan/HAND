@@ -1,0 +1,25 @@
+{
+ "name": "double_page_internal_dev_document_holdout",
+ "created": "2026-11-22",
+ "label": "double_dev: TRAIN double_page samples whose source scans are all page_dev scans (Seite0320-0354)",
+ "dev_internal": [
+  "train_152.jpeg",
+  "train_153.jpeg",
+  "train_154.jpeg",
+  "train_155.jpeg",
+  "train_156.jpeg",
+  "train_157.jpeg",
+  "train_158.jpeg",
+  "train_159.jpeg",
+  "train_160.jpeg",
+  "train_161.jpeg",
+  "train_162.jpeg",
+  "train_163.jpeg",
+  "train_164.jpeg",
+  "train_165.jpeg",
+  "train_166.jpeg",
+  "train_167.jpeg",
+  "train_168.jpeg"
+ ],
+ "dev_count": 17
+}

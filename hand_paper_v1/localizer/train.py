@@ -6,6 +6,14 @@ vertical-centre error, missed / extra lines, by paragraph length.
 
     CUDA_VISIBLE_DEVICES=1 python -m hand_paper_v1.localizer.train --name loc_v1 --steps 15000
     python -m hand_paper_v1.localizer.train --eval-only outputs/localizer/loc_v1/best.pt --split valid --name loc_v1
+
+Corpus: --config selects the corpus through its `data.dataset` leaf (default: the READ 2016 config, behaviour
+unchanged). Paragraph items, GT line boxes and the train_core_doc / dev_document internal splits then come from that
+corpus (RIMES_2011: data/RIMES_2011/splits/paragraph_internal_dev_document_holdout.json); the network input is the
+grey image / 255 for every corpus. Page-level data (--data pages / mixed) is READ-only.
+
+    python -m hand_paper_v1.localizer.train --config configs/arxiv_v1_rimes2011.yaml --name loc_rimes_s0 \
+        --steps 20000 --in-scale 1.0 --core-frac 0.35 --thr 0.7 --seed 0
 """
 import argparse
 import json
@@ -18,7 +26,8 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from hand_paper_v1.config import load_config
+from hand_paper_v1.config import DEFAULT as DEFAULT_CONFIG, load_config
+from hand_paper_v1.datasets import corpora
 from hand_paper_v1.datasets.read2016 import READ2016Level, load_charset
 from hand_paper_v1.localizer.model import GEOM, LineCoreNet, core_target, decode, separation_target, set_geometry
 from hand_paper_v1.training.provenance import ROOT
@@ -35,11 +44,11 @@ def load_grey(path, scale=None):
 
 
 CLASSES = {"v": None}                                     # None = one merged class; list = region channels
-TRAIN_OPTS = {"sep": False, "degrade": False}             # separation corridors / page degradation (off = default recipe)
+TRAIN_OPTS = {"sep": False, "degrade": False}             # page recovery M1 / M2 (off = PL0 recipe)
 
 
 def degrade(x, rng):
-    """Page degradation (TRAIN only, layout-preserving): ink fading, smooth background variation, mild bleed-through,
+    """Page recovery M2 (TRAIN only, layout-preserving): ink fading, smooth background variation, mild bleed-through,
     mild blur. Geometry and labels unchanged."""
     from scipy import ndimage
     if rng.random() < 0.5:                                   # ink fading / contrast reduction
@@ -56,9 +65,9 @@ def degrade(x, rng):
 
 
 def augment(item, rng):
-    """Random scale 0.8-1.25 (image and boxes), brightness / contrast jitter; optional degradation; returns the
-    separation corridor map (zeros when off) as a third value."""
-    im = Image.open(item["image"]).convert("L")
+    """Random scale 0.8-1.25 (image and boxes), brightness / contrast jitter; optional M2 degradation; returns the
+    M1 separation corridor map (zeros when off) as a third value."""
+    im = (item["image"] if isinstance(item["image"], Image.Image) else Image.open(item["image"])).convert("L")
     W, H = im.size
     k = rng.uniform(0.8, 1.25)
     W2, H2 = max(16, int(W * k)), max(16, int(H * k))
@@ -200,11 +209,19 @@ def main():
     ap.add_argument("--in-scale", type=float, default=None)
     ap.add_argument("--sep-weight", type=float, default=0.0, help="M1: extra BCE weight on inter-instance corridors")
     ap.add_argument("--degrade", action="store_true", help="M2: full-page degradation augmentation")
+    ap.add_argument("--p-syn", type=float, default=0.0,
+                    help="D-045: probability that a batch element is a synthetic page (localizer/synthetic_pages.py, "
+                         "composed from page_train line crops); 0 = off (real pages only, identical to before)")
+    ap.add_argument("--config", default=DEFAULT_CONFIG,
+                    help="D-054: corpus config (its data.dataset selects the paragraph items); default READ 2016")
     a = ap.parse_args()
     TRAIN_OPTS.update(sep=a.sep_weight > 0, degrade=a.degrade)
     random.seed(a.seed); np.random.seed(a.seed); torch.manual_seed(a.seed)
-    cfg, _ = load_config()
-    cs = load_charset()
+    cfg, _ = load_config(a.config)
+    cs = load_charset(cfg)
+    dataset = corpora.dataset_of(cfg)
+    assert dataset == corpora.DEFAULT_DATASET or (a.data == "paragraphs" and a.classes == "merged" and not a.p_syn), \
+        "page-level / region-aware localiser data is READ-only"
     dev = torch.device("cuda")
     set_geometry(a.core_frac, a.in_scale)
     from hand_paper_v1.localizer.pages import MODES, page_items
@@ -215,8 +232,11 @@ def main():
         set_geometry(**ck.get("geometry", {}))
         net = LineCoreNet(n_out=ck.get("n_out", 1)).to(dev)
         net.load_state_dict(ck["model"])
+        from hand_paper_v1.analysis.final_test import require_final_test
+        require_final_test(a.split, "paragraph")
         items = page_items(a.split) if a.split.startswith("page_") else READ2016Level("paragraph", a.split, cfg, cs).items
         r, _ = evaluate(net, items, dev, a.thr)
+        r["dataset"] = dataset
         print(json.dumps(r, indent=1))
         os.makedirs(os.path.join(ROOT, "experiments", "paragraph_recovery", "eval"), exist_ok=True)
         json.dump(r, open(os.path.join(ROOT, "experiments", "paragraph_recovery", "eval", f"localizer_{a.name}_{a.split}.json"), "w"), indent=1)
@@ -239,15 +259,23 @@ def main():
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=a.steps, pct_start=0.05)
     rng = random.Random(a.seed)
+    syn = None
+    if a.p_syn > 0:
+        assert a.data == "pages", "--p-syn needs --data pages"
+        from hand_paper_v1.localizer.synthetic_pages import SyntheticPages
+        syn, syn_rng = SyntheticPages(train), random.Random(10_000 + a.seed)
     best, log, t0 = None, [], time.time()
     for step in range(1, a.steps + 1):
         pool = (lambda: rng.choice(para_train) if rng.random() < 0.5 else rng.choice(train)) if para_train else (lambda: rng.choice(train))
+        if syn is not None:
+            real_pool = pool
+            pool = lambda: syn.sample(syn_rng) if syn_rng.random() < a.p_syn else real_pool()
         xs, ms, ss = zip(*[augment(pool(), rng) for _ in range(a.batch)])
         X, M, V, S = batchify(xs, ms, ss)
         X, M, V, S = X.to(dev), M.to(dev), V.to(dev), S.to(dev)
         logit = net(X)[..., :M.shape[-2], :M.shape[-1]]
         Vb = V[:, None] if M.ndim == 4 else V
-        Wb = Vb * (1 + a.sep_weight * (S[:, None] if M.ndim == 4 else S))     # corridor weighting (1 when off)
+        Wb = Vb * (1 + a.sep_weight * (S[:, None] if M.ndim == 4 else S))     # M1 corridor weighting (1 when off)
         bce = (F.binary_cross_entropy_with_logits(logit, M, reduction="none") * Wb).sum() / (Vb.sum() * (M.shape[1] if M.ndim == 4 else 1))
         p = torch.sigmoid(logit) * Vb
         dice = 1 - (2 * (p * M).sum() + 1) / (p.sum() + M.sum() + 1)
@@ -263,9 +291,10 @@ def main():
             if best is None or key > best[0]:
                 best = (key, step)
                 torch.save({"model": net.state_dict(), "step": step, "val": r, "geometry": dict(GEOM),
-                            "n_out": net.n_out, "classes": CLASSES["v"], "sep_weight": a.sep_weight, "degrade": a.degrade},
+                            "n_out": net.n_out, "classes": CLASSES["v"], "sep_weight": a.sep_weight, "degrade": a.degrade, "p_syn": a.p_syn,
+                            "dataset": dataset, "seed": a.seed, "thr": a.thr},
                            os.path.join(OUT, a.name, "best.pt"))
-    json.dump({"log": log, "best_step": best[1]}, open(os.path.join(OUT, a.name, "log.json"), "w"), indent=1)
+    json.dump({"log": log, "best_step": best[1], "dataset": dataset, "args": vars(a)}, open(os.path.join(OUT, a.name, "log.json"), "w"), indent=1)
 
 
 if __name__ == "__main__":

@@ -7,9 +7,11 @@ One HANDEncoderBlock is the Eq. 1->5 chain, repeated five times (Fig. 1):
       ->  gated depth-wise separable conv                           Eq. 2  f2
       ->  octave conv -> (f3^H, f3^L)                               Eq. 3
       ->  SE merge/recalibration                                    Eq. 4  f4
-      ->  gated conv, then FCN (3x3, IN+ReLU)                       Eq. 5  f5 = FCN(GatedConv(f4))
-      ->  + residual (1x1, same stride) of the block input          Fig. 1 dashed skip
+      ->  gated conv (+) residual (1x1, same stride) of the input  Eq. 5 + Fig. 1 dashed skip into the
+      ->  FCN (3x3, IN+ReLU)                                        Gated Conv (+): f5 = FCN(GatedConv(f4) + x')
       ->  MixDropout                                                Sec. III-A
+    (`encoder.residual_position`: "gated_conv" = the Fig. 1 placement above; "block_output" = earlier
+    reading f5 = FCN(GatedConv(f4)) then + x' after the FCN.)
 
 Five blocks halve the height each -> H_f = H/32 (PAPER). Width strides (2,2,2,1,1) give W/8 for the
 shared trunk. v1's scale-dependent geometry (W/8, C_f=64 single; W/16, 128 double; W/32, 256 triple)
@@ -73,8 +75,10 @@ class HANDGatedConv(nn.Module):
 class HANDEncoderBlock(nn.Module):
     def __init__(self, c_in, c_out, width_stride, first=False, octave_alpha=0.5, se_reduction=16,
                  dropout=0.5, use_gated_dsconv=True, use_octave=True, use_se=True, use_gated_conv=True,
-                 se_squeeze="post_norm"):
+                 se_squeeze="post_norm", se_merge="concat_conv", residual_position="block_output"):
         super().__init__()
+        assert residual_position in ("gated_conv", "block_output"), residual_position
+        self.residual_position = residual_position
         stride = (2, width_stride)
         self.fcn_in = HANDConvINReLU(c_in, c_out, kernel=7 if first else 3)
         self.down = HANDConvINReLU(c_out, c_out, kernel=3, stride=stride)
@@ -83,7 +87,7 @@ class HANDEncoderBlock(nn.Module):
         if use_octave:
             self.octave = HANDOctaveConv(c_out, octave_alpha)
             self.se = HANDSEMerge(self.octave.c_high, self.octave.c_low, c_out, se_reduction,
-                                  se_squeeze) if use_se else None
+                                  se_squeeze, se_merge) if use_se else None
             if self.se is None:
                 self.octave_merge = nn.Conv2d(c_out, c_out, 1)
         self.gated_conv = HANDGatedConv(c_out) if use_gated_conv else nn.Identity()
@@ -103,7 +107,9 @@ class HANDEncoderBlock(nn.Module):
                 f4 = self.octave_merge(torch.cat([high, F.interpolate(low, size=high.shape[-2:])], 1))
         else:
             f4 = f2
-        f5 = self.fcn_out(self.gated_conv(f4))
+        if self.residual_position == "gated_conv":          # Fig. 1: skip joins at the Gated Conv (+), then FCN
+            return self.dropout(self.fcn_out(self.gated_conv(f4) + self.residual(x)))
+        f5 = self.fcn_out(self.gated_conv(f4))               # legacy: skip after the FCN
         return self.dropout(f5 + self.residual(x))
 
 
@@ -134,7 +140,9 @@ class HANDEncoder(nn.Module):
                 c_in, c, s, first=(i == 0), octave_alpha=e["octave_alpha"], se_reduction=e["se_reduction"],
                 dropout=e["dropout"], use_gated_dsconv=e.get("use_gated_dsconv", True),
                 use_octave=e.get("use_octave", True), use_se=e.get("use_se", True),
-                use_gated_conv=e.get("use_gated_conv", True), se_squeeze=e.get("se_squeeze", "post_norm")))
+                use_gated_conv=e.get("use_gated_conv", True), se_squeeze=e.get("se_squeeze", "post_norm"),
+                se_merge=e.get("se_merge_mode", "concat_conv"),
+                residual_position=e.get("residual_position", "block_output")))
             c_in = c
         self.trunk_channels = chans[-1]
         self.trunk_width_reduction = math.prod(strides)

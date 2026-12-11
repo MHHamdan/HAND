@@ -10,6 +10,8 @@ import torch
 
 from hand_paper_v1.datasets.read2016 import LAYOUT_BEGIN, LAYOUT_END
 from hand_paper_v1.inference.decoder import greedy_decode
+
+LAYOUT_SET = set(LAYOUT_BEGIN + LAYOUT_END)
 from hand_paper_v1.metrics.text import text_metrics
 from hand_paper_v1.models.hand import HANDModel
 from hand_paper_v1.training.losses import HANDLoss, measured_complexity
@@ -21,7 +23,7 @@ class HANDTrainer:
         self.cfg, self.charset, self.device = cfg, charset, device
         self.num_symbols = len(charset)
         self.model = (model or HANDModel(cfg, self.num_symbols)).to(device)
-        layout_ids = [charset.index(c) for c in LAYOUT_BEGIN + LAYOUT_END]
+        layout_ids = [charset.index(c) for c in LAYOUT_BEGIN + LAYOUT_END if c in charset]   # none in RIMES/IAM
         self.loss = HANDLoss(cfg, layout_ids, self.model.decoder.pad)
         o = cfg["optimisation"]
         opt = {"adam": torch.optim.Adam, "adamw": torch.optim.AdamW}[o["optimizer"]]
@@ -29,7 +31,7 @@ class HANDTrainer:
         self.step = 0
         self.measured_ref = None
         self.amp = bool(o["amp"]) and device.type == "cuda"     # bf16 autocast: no loss scaling needed
-        self.two_pass = bool(cfg["decoder"].get("two_pass"))   # two-pass decoding (models/two_pass.py)
+        self.two_pass = bool(cfg["decoder"].get("two_pass"))   # paragraph recovery (models/two_pass.py)
         if "\n" in charset:
             self.model.decoder.newline_id = charset.index("\n")
 
@@ -92,7 +94,7 @@ class HANDTrainer:
             x_in = corrupt_inputs(tokens_all[sl], tf["token_corruption_p"], self.num_symbols, pad)
             tgt_chunk, fr_starts = targets_all[sl], None
             frt = tf.get("freerun_transition")
-            if frt and batch["level"] == "paragraph":         # free-running-prefix transition training
+            if frt and batch["level"] == "paragraph":         # recovery: free-running-prefix transition training
                 from hand_paper_v1.training.freerun_transition import build_example, generate_until_newlines, pick_transition
                 from hand_paper_v1.inference.decoder import _caps
                 texts = batch["texts"][sl]
@@ -139,8 +141,9 @@ class HANDTrainer:
                     a_.keep_attn = []
             with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=self.amp):
                 logits, c = m(images, hw, x_in, batch["level"], epoch)
+            gp_sep = need_gp and bool(self.cfg["loss"].get("gp_separate_pass"))
             out = self.loss(logits.float(), tgt_chunk, None if c is None else c.float(), c_tgt_all[sl],
-                            images if need_gp else None)
+                            images if (need_gp and not gp_sep) else None)
             if fr_starts is not None and any(s_ is not None for s_ in fr_starts):
                 from hand_paper_v1.training.freerun_transition import transition_loss
                 lt = transition_loss(logits.float(), tgt_chunk, fr_starts)
@@ -158,6 +161,17 @@ class HANDTrainer:
                 out["total"] = out["total"] + lam_box * lb
                 out["box_loss"], out["box_mass"] = lb.detach(), mass
             (alpha_l * w * out["total"]).backward()
+            if gp_sep:                                         # Eq. 35 penalty in its own pass, after the main graph is freed
+                del logits
+                img_gp = images.detach().requires_grad_(True)
+                with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=self.amp):
+                    c_gp = m.complexity_only(img_gp, hw, batch["level"])
+                g, = torch.autograd.grad(c_gp.float().sum(), img_gp, create_graph=True)
+                gp = g.abs().mean()
+                (alpha_l * w * self.cfg["loss"]["lambda_c"] * self.cfg["loss"]["lambda_reg"] * gp).backward()
+                out["grad_penalty"] = gp.detach()
+                del img_gp, c_gp, g, gp
+                logits = None
             for key, v in out.items():
                 if v is not None:
                     agg[key] = agg.get(key, 0.0) + w * (v.item() if torch.is_tensor(v) else v)
@@ -181,24 +195,33 @@ class HANDTrainer:
         res["complexity_mean"] = torch.cat(cs).mean().item() if cs else None
         return res
 
-    def evaluate(self, loader, max_tokens=None):
-        preds, gts, cs = [], [], []
+    def evaluate(self, loader, max_tokens=None, epoch=10 ** 9):
+        """Greedy decoding of `loader`; CER/WER (Eq. 37) and, when the references carry layout tokens, LOER and
+        mAP_CER (Eq. 39-40, A-44: DAN-repaired and raw). `epoch` sets Eq. 26's alpha_e exactly as in training
+; the default 10**9 is the converged value 0.15 for stand-alone evaluation."""
+        preds, gts, cs, scores = [], [], [], []
         for batch in loader:
             if self.two_pass and batch["level"] != "line":
                 from hand_paper_v1.inference.decoder import _caps
                 from hand_paper_v1.models.two_pass import two_pass_decode
                 caps = _caps(self.model, batch["image_hw"], batch["level"], max_tokens or self.cfg["inference"]["max_tokens"])
-                ids = two_pass_decode(self.model, batch["images"].to(self.device), batch["image_hw"], batch["level"], caps)
+                ids = two_pass_decode(self.model, batch["images"].to(self.device), batch["image_hw"], batch["level"], caps,
+                                      epoch=epoch)
                 preds += ["".join(self.charset[i] for i in seq) for seq in ids]
+                scores += [None] * len(ids)
                 gts += batch["texts"]
                 continue
-            ids, c = greedy_decode(self.model, batch["images"].to(self.device), batch["image_hw"], batch["level"],
-                                   max_tokens or self.cfg["inference"]["max_tokens"])
+            ids, c, sc = greedy_decode(self.model, batch["images"].to(self.device), batch["image_hw"], batch["level"],
+                                       max_tokens or self.cfg["inference"]["max_tokens"], epoch=epoch, return_scores=True)
             preds += ["".join(self.charset[i] for i in seq) for seq in ids]
+            scores += sc
             gts += batch["texts"]
             if c is not None:
                 cs += c.tolist()
         res = text_metrics(preds, gts)
         res["exact_layout_stream_match"] = sum(p == g for p, g in zip(preds, gts)) / max(1, len(gts))
         res["complexity_mean"] = sum(cs) / len(cs) if cs else None
+        if any(LAYOUT_SET & set(g) for g in gts):
+            from hand_paper_v1.metrics.layout import layout_metrics
+            res.update(layout_metrics(preds, gts, scores))
         return res, preds

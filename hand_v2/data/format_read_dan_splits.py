@@ -1,8 +1,8 @@
 #
 #  Modified by Mohammed Hamdan, 2025-2026, under CeCILL-C Article 5.3.2. The measured
-#  divergence from the pinned upstream commit is listed in NOTICE.md
-#. This file remains governed by CeCILL-C; the repository's top-level
-#  MIT LICENSE does not apply to it.
+#  divergence from the pinned upstream commit is listed in NOTICE.md.
+#  This file remains governed by CeCILL-C; the repository's top-level
+#  Apache-2.0 LICENSE does not apply to it.
 """
 Re-derive the READ 2016 double-page and paragraph datasets with DAN's exact construction.
 

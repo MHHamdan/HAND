@@ -179,6 +179,20 @@ encoder:
     value: upsample low x2, concat, 1x1 conv, IN+ReLU, SE (bottleneck >= 8)
     provenance: RECONSTRUCTED_WITH_ASSUMPTION
     reason: reconstructed with an assumption
+  se_merge_mode:
+    value: concat
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+    search_space:
+    - concat
+    - concat_conv
+  residual_position:
+    value: gated_conv
+    provenance: FIGURE
+    reason: reconstruction choice
+    search_space:
+    - gated_conv
+    - block_output
   gated_conv_form:
     value: ReLU(IN(W_f x)) * sigmoid(W_g x)
     provenance: CITATION_DEFAULT
@@ -275,9 +289,16 @@ decoder:
     provenance: EXPLORATORY_DEVIATION
     reason: reconstruction choice
   share_cross_kv:
-    value: true
-    provenance: RECONSTRUCTION_DEVIATION
-    reason: reconstruction choice
+    value: false
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+    search_space:
+    - false
+    - true
+  activation_checkpoint:
+    value: false
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
 attention:
   use_memory:
     value: true
@@ -303,6 +324,13 @@ attention:
     value: 0.5
     provenance: PAPER
     reason: stated in the arXiv v1 paper
+  lambda_learnable:
+    value: true
+    provenance: PAPER
+    reason: stated in the arXiv v1 paper
+    search_space:
+    - true
+    - false
   combination:
     value: per head 0.5*A_M + 0.5*A_S
     provenance: RECONSTRUCTED_WITH_EVIDENCE
@@ -475,6 +503,10 @@ loss:
       single_page: 64
       double_page: 128
       triple_page: 128
+    provenance: ASSUMPTION
+    reason: assumption (not stated in v1)
+  gp_separate_pass:
+    value: false
     provenance: ASSUMPTION
     reason: assumption (not stated in v1)
   c_target:

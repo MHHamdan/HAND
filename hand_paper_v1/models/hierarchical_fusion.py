@@ -2,7 +2,9 @@
 
 Eq. 13 / Alg. 3:  Head_i = A_i(Q_i, K_i, V_i), A_i = lambda_mem * A_M + lambda_sparse * A_S with
 lambda_mem = lambda_sparse = 0.5 (PAPER, Alg. 3 "Initialize"); this reads Alg. 3's [A_M; A_S] as this
-weighted combination per head. Both branches use Eq. 29's complexity-scaled logits (omega).
+weighted combination per head. "Initialize" makes the two lambdas learned weights with those initial values
+(`attention.lambda_learnable`; false = fixed constants, an earlier reading). Both
+branches use Eq. 29's complexity-scaled logits (omega).
 
 Eq. 14:  C = sum_l lambda_l * MultiHeadAttn_l(Q, K_l, V_l), lambda_l learnable, l over hierarchy levels of
 f^1D (encoder block outputs, configurable). Projection weights are shared across levels by default
@@ -19,7 +21,7 @@ from .sparse_attention import HANDSparseAttention
 
 class HANDCombinedCrossAttention(nn.Module):
     def __init__(self, d_model, num_heads, memory_slots, sparse_cfg, lambda_mem=0.5, lambda_sparse=0.5,
-                 use_memory=True, use_sparse=True, dropout=0.1):
+                 use_memory=True, use_sparse=True, dropout=0.1, lambda_learnable=False):
         super().__init__()
         assert d_model % num_heads == 0
         self.h, self.dk = num_heads, d_model // num_heads
@@ -28,11 +30,17 @@ class HANDCombinedCrossAttention(nn.Module):
         self.use_memory, self.use_sparse = use_memory, use_sparse
         self.memory = HANDMemoryAttention(d_model, num_heads, memory_slots) if use_memory else None
         self.sparse = HANDSparseAttention(**sparse_cfg) if use_sparse else None
-        if use_memory and use_sparse:
-            self.lambdas = (lambda_mem, lambda_sparse)
+        init = (lambda_mem, lambda_sparse) if (use_memory and use_sparse) else (1.0, 1.0)
+        if lambda_learnable and use_memory and use_sparse:
+            # Alg. 3 "Initialize: lambda_mem = 0.5, lambda_sparse = 0.5": initial values of learned weights
+            self.lambda_params = nn.Parameter(torch.tensor(init, dtype=torch.float32))
         else:
-            self.lambdas = (1.0, 1.0)
+            self.lambda_params = None
+            self.lambdas = init
         self.dropout = nn.Dropout(dropout)
+
+    def _lambdas(self):
+        return (self.lambda_params[0], self.lambda_params[1]) if self.lambda_params is not None else self.lambdas
 
     def _split(self, x):
         B, N, _ = x.shape
@@ -50,10 +58,11 @@ class HANDCombinedCrossAttention(nn.Module):
                 memo[level_index] = (k, v)
         logits = q @ k.transpose(-1, -2) / math.sqrt(self.dk)
         out = 0
+        lam = self._lambdas()
         if self.memory is not None:
-            out = out + self.lambdas[0] * self.memory(q, k, v, logits, key_pad, omega)
+            out = out + lam[0] * self.memory(q, k, v, logits, key_pad, omega)
         if self.sparse is not None:
-            out = out + self.lambdas[1] * self.sparse(q, k, v, logits, key_pad, omega)
+            out = out + lam[1] * self.sparse(q, k, v, logits, key_pad, omega)
         if self.memory is None and self.sparse is None:   # plain cross-attention (both ablated)
             attn = torch.softmax((logits * omega.view(-1, 1, 1, 1)).masked_fill(key_pad[:, None, None, :],
                                                                                 float("-inf")), -1)

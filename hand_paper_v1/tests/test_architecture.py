@@ -194,7 +194,8 @@ def test_gradients_reach_every_paper_component(cfg):
         "gated encoder": [f"encoder.blocks.{i}.gated_dsconv.w_global.weight" for i in range(5)]
                          + [f"encoder.blocks.{i}.gated_conv.gate.weight" for i in range(5)],
         "octave": [f"encoder.blocks.{i}.octave.low.weight" for i in range(5)],
-        "SE": [f"encoder.blocks.{i}.se.se.fc2.bias" for i in range(5)] + [f"encoder.blocks.{i}.se.merge.weight" for i in range(5)],
+        "SE": [f"encoder.blocks.{i}.se.se.fc2.bias" for i in range(5)] + [f"encoder.blocks.{i}.se.se.fc1.weight" for i in range(5)],
+        "lambda_mem/lambda_sparse": [f"decoder.layers.{i}.cross.attn.0.lambda_params" for i in range(6)],
         "residual": [f"encoder.blocks.{i}.residual.weight" for i in range(5)],
         "scale head": ["encoder.heads.scale_single.conv.0.weight", "encoder.heads.scale_single.project.weight"],
         "memory": [f"decoder.layers.{i}.cross.attn.0.memory.memory" for i in range(6)],
@@ -251,8 +252,10 @@ def test_ablation_switches_build_and_run(cfg, ablation):
     logits, c = m(x, hw, t, "line")
     assert logits.shape == (1, t.shape[1], N_SYM + 1)
     full = sum(p.numel() for p in _model(cfg).parameters())
-    if ablation in ("disable_sparse_attn", "no_synthetic", "no_augmentation"):   # mask-only / data-only switches
+    if ablation in ("no_synthetic", "no_augmentation"):                           # data-only switches
         assert sum(p.numel() for p in m.parameters()) == full
+    elif ablation == "disable_sparse_attn":       # mask only; the 6 learned (lambda_mem, lambda_sparse) pairs go with it
+        assert full - sum(p.numel() for p in m.parameters()) == 6 * 2
     else:
         assert sum(p.numel() for p in m.parameters()) < full
     if ablation == "disable_msap":
@@ -368,3 +371,64 @@ def test_padding_invariant_encoder_matches_unpadded_forward(cfg):
         outs.append((levels[-1][0][~key_pad[0]], ids))
     for f, ids in outs[1:]:
         assert float((f - outs[0][0]).norm() / outs[0][0].norm()) < 1e-3 and ids == outs[0][1]
+
+
+# ------------------------------------------------------------------ paper-fidelity leaves
+def test_d039_defaults_are_the_paper_reading(cfg):
+    _, prov = load_config()
+    assert cfg["decoder"]["share_cross_kv"] is False and prov["decoder.share_cross_kv"]["provenance"] == "PAPER"
+    assert cfg["attention"]["lambda_learnable"] is True
+    assert cfg["encoder"]["se_merge_mode"] == "concat" and cfg["encoder"]["residual_position"] == "gated_conv"
+
+
+def test_d039_cross_kv_not_shared_and_lambdas_learnable(cfg):
+    m = _model(cfg)
+    a0, a1 = m.decoder.layers[0].cross.attn[0], m.decoder.layers[1].cross.attn[0]
+    assert a0.k_proj is not a1.k_proj and a0.v_proj is not a1.v_proj           # Eq. 10-11 per layer
+    assert a0.lambda_params is not None and a0.lambda_params.requires_grad
+    assert torch.allclose(a0.lambda_params, torch.tensor([0.5, 0.5]))        # Alg. 3 "Initialize"
+    legacy = _model(cfg, **{"decoder.share_cross_kv": True, "attention.lambda_learnable": False})
+    l0, l1 = legacy.decoder.layers[0].cross.attn[0], legacy.decoder.layers[1].cross.attn[0]
+    assert l0.k_proj is l1.k_proj and l0.lambda_params is None and l0.lambdas == (0.5, 0.5)
+
+
+def test_d039_se_merge_concat_has_no_merge_conv(cfg):
+    for b in _model(cfg).encoder.blocks:
+        assert b.se.merge_mode == "concat" and not hasattr(b.se, "merge")
+        assert b.se.se.fc1.in_features == b.octave.c_high + b.octave.c_low
+    legacy = _model(cfg, **{"encoder.se_merge_mode": "concat_conv"})
+    assert all(hasattr(b.se, "merge") for b in legacy.encoder.blocks)
+
+
+def test_d039_residual_position_changes_graph_not_params(cfg):
+    a = _model(cfg)
+    b = _model(cfg, **{"encoder.residual_position": "block_output"})
+    assert sum(p.numel() for p in a.parameters()) == sum(p.numel() for p in b.parameters())
+    x, hw, _ = _batch("line")
+    a.eval(), b.eval()
+    with torch.no_grad():
+        ta, _ = a.encoder.trunk(x)
+        tb, _ = b.encoder.trunk(x)
+    assert ta.shape == tb.shape and not torch.allclose(ta, tb)
+
+
+def test_parameter_count_within_ten_percent_of_table_iv(cfg):
+    m = _model(cfg)
+    rows = m.parameter_budget()                                               # asserts its own consistency
+    n = rows["TOTAL"]
+    assert n == sum(p.numel() for p in {id(p): p for p in m.parameters()}.values())
+    assert abs(n / 5.60e6 - 1) <= 0.10, n
+    assert rows["other"] == 0
+    legacy = _model(cfg, **{"decoder.share_cross_kv": True})
+    assert legacy.parameter_budget()["TOTAL"] < n                            # shared K/V counted once
+
+
+def test_layout_metrics_perfect_and_broken_predictions():
+    from hand_paper_v1.metrics.layout import layout_metrics
+    gt = "ⓟⓝ12Ⓝⓢⓑhello worldⒷⓐnoteⒶⓈⓅ"
+    perfect = layout_metrics([gt], [gt], [[1.0] * len(gt)])
+    assert perfect["loer_raw"] == 0 and perfect["map_cer_raw"] == 1.0
+    assert perfect["loer_repaired"] == 0 and perfect["layout_repair_ops"] == 0
+    broken = layout_metrics(["ⓟⓝ12Ⓝⓢⓑhello worldⒷ"], [gt], None)           # unpaired section/page tokens
+    assert broken["loer_raw"] > 0 and broken["map_cer_raw"] < 1.0
+    assert broken["layout_repair_ops"] > 0

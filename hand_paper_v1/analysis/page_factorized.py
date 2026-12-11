@@ -42,6 +42,8 @@ FROZEN_LOC = ["outputs/localizer/loc_v2_fullres/best.pt", "outputs/localizer/loc
               "outputs/localizer/loc_v2_fullres_s2/best.pt"]
 FROZEN_REC = [f"{R}/pt2b_final_line270k_s0/line_best.pt", f"{R}/pt2b_final_line270k_s1/line_best.pt",
               f"{R}/pt2b_ext360k_s1/line_best.pt", f"{R}/r2J_finalkv_s1/line_best.pt"]
+if os.environ.get("HAND_RECOGNIZERS"):            # recognizer ensemble override (comma list); PAGE_RECOVERY_V2 otherwise
+    FROZEN_REC = [p.strip() for p in os.environ["HAND_RECOGNIZERS"].split(",") if p.strip()]
 FROZEN_THR = 0.8
 TOK = LAYOUT_BEGIN + LAYOUT_END
 
@@ -86,14 +88,20 @@ def sdi(P, G):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--split", default="valid", choices=["valid", "dev_pages"])
+    ap.add_argument("--split", default="valid", choices=["valid", "dev_pages", "test"])
     ap.add_argument("--name", required=True)
     ap.add_argument("--localizer", default=None, help="comma list overriding the frozen localiser ensemble (dev only)")
     ap.add_argument("--thr", type=float, default=None)
     ap.add_argument("--order", default="ytb", choices=["ytb", "learned", "learned_blocks"],
                     help="ytb = frozen top-to-bottom rule; learned = localizer/reading_order.py (train-page fitted)")
     ap.add_argument("--line-cap", default=None, help="D-038 'r_cap,margin' crop-dependent line decode cap (off by default)")
+    ap.add_argument("--layout-stream", action="store_true",
+                    help="D-042: also emit layout-token predictions (needs --order learned_blocks) and score LOER / mAP-CER")
+    ap.add_argument("--layout-rule", default="frozen",
+                    help="D-043 section-structure rule of the layout stream (analysis/layout_stream.relayout); text unaffected")
     a = ap.parse_args()
+    assert not a.layout_stream or a.order == "learned_blocks", "--layout-stream needs --order learned_blocks"
+    ensemble_decode.want_scores = a.layout_stream
     from hand_paper_v1.analysis.line_ensemble import set_line_cap
     if a.line_cap:
         set_line_cap(*(f(v) for f, v in zip((float, int), a.line_cap.split(","))))
@@ -114,9 +122,11 @@ def main():
         set_geometry(**lck.get("geometry", {}))
         n_ = LineCoreNet(n_out=lck.get("n_out", 1)).to(dev); n_.load_state_dict(lck["model"]); locs.append(n_)
     gt_all = pickle.load(open(os.path.join(FORMATTED, SETS["single_page"], "labels.pkl"), "rb"))["ground_truth"]
-    if a.split == "valid":
-        names = sorted(gt_all["valid"], key=lambda n: int(n.split("_")[1].split(".")[0]))
-        base = "valid"
+    from hand_paper_v1.analysis.final_test import require_final_test
+    require_final_test(a.split, "single_page")
+    if a.split in ("valid", "test"):
+        names = sorted(gt_all[a.split], key=lambda n: int(n.split("_")[1].split(".")[0]))
+        base = a.split
     else:                                              # train pages of the dev_document scans (Seite0320-0354)
         p2s = json.load(open(os.path.join(INTERNAL_SPLIT_DIR, "paragraph_internal_dev_document_holdout.json")))
         held = set(p2s["held_out_scans"])
@@ -149,12 +159,16 @@ def main():
             x = x.to(dev)
             ids = ensemble_decode(models, [x] * len(models), hw, "line")
             out += ["".join(cs[t] for t in s) for s in ids]
+            if a.layout_stream:
+                ocr.scores += ensemble_decode.last_scores
             cap_stats["crops"] += len(ids)
             cap_stats["max_out_len"] = max([cap_stats["max_out_len"]] + [len(s) for s in ids])
             cap_stats["global_400_hits"] += sum(len(s) >= 400 for s in ids)
             cap_stats["activations"] += sum(h and len(s) < 400 for h, s in zip(ensemble_decode.hit_cap, ids))
         return out
 
+    ocr.scores = []
+    LA, LC, SA, SC, CACHE = [], [], [], [], []                     # layout streams (oracle A, deployable C) + confidences
     A, B, C, G = [], [], [], []
     loc = {"tp": 0, "gt": 0, "pred": 0, "count_ok": 0}
     inversions, nlines = 0, []
@@ -170,7 +184,16 @@ def main():
         for l in it["lines"]:
             order.append(pool[l["text"]].pop(0) if pool.get(l["text"]) else 10 ** 6)
         gidx = sorted(range(len(it["lines"])), key=lambda j: order[j])
+        ocr.scores = []
         a_txt = ocr([crop(img, it["lines"][j]) for j in gidx])
+        if a.layout_stream:
+            from hand_paper_v1.analysis.layout_stream import oracle_stream
+            by_ref, sc_ref = [None] * len(rl), [None] * len(rl)
+            for t, sc_, j in zip(a_txt, ocr.scores, gidx):
+                if order[j] < len(rl):
+                    by_ref[order[j]], sc_ref[order[j]] = t, sc_
+            la, sa = oracle_stream(it["text"], by_ref, sc_ref)
+            LA.append(la); SA.append(sa)
         # A: reference separators (newline within a region, nothing across regions)
         regs = [rl[order[j]][1] if order[j] < len(rl) else -1 for j in gidx]
         sA = ""
@@ -179,10 +202,28 @@ def main():
         blocks = None
         if a.order.startswith("learned"):
             from hand_paper_v1.localizer.reading_order import order as ro
+            pb_raw = list(pb)                             # localiser order (cache / relayout input)
             pb, _ = ro(pb, img.shape[1], img.shape[0])
             if a.order == "learned_blocks":
                 blocks = ro.last_blocks
+                layout = ro.last_layout if pb else []
+        ocr.scores = []
         c_txt = ocr([crop(img, b) for b in pb])
+        if a.layout_stream:
+            from hand_paper_v1.analysis.layout_stream import serialize, strip_tokens
+            pos = {id(b): k for k, b in enumerate(pb)}
+            raw = [pos[id(b)] for b in pb_raw]
+            cache = {"W": img.shape[1], "H": img.shape[0], "texts": [c_txt[k] for k in raw],
+                     "scores": [ocr.scores[k] for k in raw] if ocr.scores else None,
+                     "boxes": [{q: float(b[q]) for q in ("top", "bottom", "left", "right")} for b in pb_raw]}
+            CACHE.append(cache)
+            if a.layout_rule == "frozen":
+                lc, sc_ = serialize(c_txt, layout, blocks if pb else [], ocr.scores)
+            else:
+                from hand_paper_v1.analysis.layout_stream import relayout
+                rt, rs, rl_, rb = relayout(cache["boxes"], cache["texts"], cache["scores"], cache["W"], cache["H"], a.layout_rule)
+                lc, sc_ = serialize(rt, rl_, rb, rs)
+            LC.append(lc); SC.append(sc_)
         mt = match(pb, it["lines"])
         loc["tp"] += len(mt); loc["gt"] += len(it["lines"]); loc["pred"] += len(pb); loc["count_ok"] += len(pb) == len(it["lines"])
         # B: predicted boxes ordered by their matched GT order; unmatched keep vertical position among matched ones
@@ -224,6 +265,16 @@ def main():
            "ordering_inversions_C": inversions, "text_level": text_err,
            "A_gt_boxes": metrics(A, G), "B_pred_boxes_ref_order": metrics(B, G), "C_deployable": metrics(C, G),
            "C_sdi_neutral": sdi(C, G), "A_sdi_neutral": sdi(A, G), "line_cap": a.line_cap, "line_cap_stats": cap_stats}
+    if a.layout_stream:
+        from hand_paper_v1.analysis.layout_stream import strip_tokens
+        from hand_paper_v1.metrics.layout import layout_metrics
+        if a.layout_rule == "frozen":
+            assert [strip_tokens(x) for x in LC] == C, "layout stream must strip to the frozen text prediction"
+        out["layout"] = {"note": "D-042/D-043; confidences = ensemble mean softmax prob of the emitted symbol",
+                         "rule": a.layout_rule,
+                         "C_deployable": layout_metrics(LC, G, SC), "C_deployable_scores_1": layout_metrics(LC, G, None),
+                         "A_oracle_gt_structure": layout_metrics(LA, G, SA),
+                         "C_text_from_stream": metrics([strip_tokens(x) for x in LC], G)}
     f0 = lambda s: format_string_for_cer(neutral(s), None)
     out["per_page_C"] = [{"page": it["name"], "edits": editdistance.eval(f0(c), f0(g)), "ref_chars": len(f0(g)),
                           "cer": editdistance.eval(f0(c), f0(g)) / max(1, len(f0(g))), "gt_lines": len(it["lines"])}
@@ -242,6 +293,10 @@ def main():
     json.dump(out, open(os.path.join(ROOT, "experiments", "paragraph_recovery", "eval", f"{a.name}_{a.split}.json"), "w"), indent=1)
     json.dump({"gts": G, "A": A, "B": B, "C": C}, open(os.path.join(ROOT, R, "valid_preds", f"{a.name}_{a.split}.json"), "w"),
               ensure_ascii=False)
+    if a.layout_stream:
+        json.dump({"gts": G, "C_layout": LC, "C_scores": SC, "A_layout": LA, "A_scores": SA, "rule": a.layout_rule,
+                   "C_cache": CACHE},
+                  open(os.path.join(ROOT, R, "valid_preds", f"{a.name}_{a.split}_layout.json"), "w"), ensure_ascii=False)
 
 
 if __name__ == "__main__":

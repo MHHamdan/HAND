@@ -1,0 +1,220 @@
+{
+ "schema": 1,
+ "note": "Capabilities of the released HAND inference systems. Every entry corresponds to a frozen, validated configuration; the demo exposes nothing else. Reported values are CER / WER (%) copied from the manuscript's tables (test split unless marked).",
+ "corpora": {
+  "READ": {
+   "title": "READ 2016",
+   "language": "German (Early Modern, 1470-1805)",
+   "script": "Latin (Kurrent handwriting)",
+   "direction": "ltr",
+   "domain": "Early modern council records (Ratsprotokolle), ICFHR 2016 competition set",
+   "dataset_license": "CC BY 4.0 (Zenodo 10.5281/zenodo.1297399)",
+   "levels": [
+    "line",
+    "paragraph",
+    "single_page",
+    "double_page",
+    "triple_page"
+   ],
+   "rescoring": true,
+   "reported": {
+    "line": {
+     "greedy": [
+      2.83,
+      12.07
+     ],
+     "rescored": [
+      2.63,
+      11.22
+     ],
+     "single_model": [
+      3.65,
+      14.85
+     ]
+    },
+    "paragraph": {
+     "greedy": [
+      3.47,
+      13.91
+     ],
+     "rescored": [
+      3.26,
+      12.69
+     ]
+    },
+    "single_page": {
+     "greedy": [
+      4.18,
+      14.73
+     ],
+     "rescored": [
+      3.92,
+      13.7
+     ]
+    },
+    "double_page": {
+     "greedy": [
+      4.2,
+      14.66
+     ],
+     "rescored": [
+      3.99,
+      13.71
+     ]
+    },
+    "triple_page": {
+     "greedy": [
+      4.19,
+      14.65
+     ],
+     "rescored": [
+      3.94,
+      13.56
+     ]
+    }
+   },
+   "model_license": {
+    "weights": "Apache-2.0",
+    "commercial_use": true,
+    "note": "Trained only on READ 2016 (CC BY 4.0) and synthetic printed lines; please credit READ 2016 (A. H. Toselli, V. Romero, M. Villegas, E. Vidal, J. A. Sánchez; Zenodo 10.5281/zenodo.1297399). The bundled examples and training lines are READ 2016 data under CC BY 4.0."
+   }
+  },
+  "RIMES": {
+   "title": "RIMES 2011",
+   "language": "French",
+   "script": "Latin (modern handwriting)",
+   "direction": "ltr",
+   "domain": "Handwritten letters to companies and administrations",
+   "dataset_license": "RIMES database terms (registration; research use; no redistribution of images)",
+   "levels": [
+    "line",
+    "paragraph"
+   ],
+   "rescoring": true,
+   "reported": {
+    "line": {
+     "greedy": [
+      2.72,
+      7.21
+     ],
+     "rescored": [
+      2.44,
+      6.09
+     ]
+    },
+    "paragraph": {
+     "greedy": [
+      2.72,
+      7.26
+     ],
+     "rescored": [
+      2.33,
+      5.8
+     ]
+    }
+   },
+   "model_license": {
+    "weights": "CC BY-NC 4.0",
+    "commercial_use": false,
+    "note": "Trained on RIMES 2011, whose terms allow non-commercial research use only; the weights are released for non-commercial research use and no commercial rights can be granted."
+   }
+  },
+  "IAM": {
+   "title": "IAM (RWTH split)",
+   "language": "English",
+   "script": "Latin (modern handwriting)",
+   "direction": "ltr",
+   "domain": "Handwritten copies of LOB-corpus sentences",
+   "dataset_license": "IAM database terms (registration; non-commercial research; no redistribution)",
+   "levels": [
+    "line",
+    "paragraph"
+   ],
+   "rescoring": true,
+   "reported": {
+    "line": {
+     "greedy": [
+      5.2,
+      15.42
+     ],
+     "rescored": [
+      4.36,
+      13.07
+     ]
+    },
+    "paragraph": {
+     "greedy": [
+      6.29,
+      17.54
+     ],
+     "rescored": [
+      5.15,
+      14.91
+     ]
+    }
+   },
+   "model_license": {
+    "weights": "CC BY-NC 4.0",
+    "commercial_use": false,
+    "note": "Trained on the IAM Handwriting Database, whose terms allow non-commercial research use only; the weights are released for non-commercial research use and no commercial rights can be granted."
+   }
+  },
+  "KHATT": {
+   "title": "KHATT",
+   "language": "Arabic",
+   "script": "Arabic (modern handwriting)",
+   "direction": "rtl",
+   "domain": "Handwritten Arabic paragraphs from the KHATT forms",
+   "dataset_license": "KHATT license agreement (registration; research use; no redistribution)",
+   "levels": [
+    "line",
+    "paragraph"
+   ],
+   "rescoring": false,
+   "rescoring_note": "Evaluated on validation and not adopted (no significant gain); not offered.",
+   "paragraph_note": "KHATT paragraph images in this work are the dataset's line images stacked vertically; the line localiser did not transfer well to the test forms (detection F1 0.967 validation, 0.755 test).",
+   "reported": {
+    "line": {
+     "greedy": [
+      8.28,
+      13.2
+     ]
+    },
+    "paragraph": {
+     "greedy": [
+      10.49,
+      15.85
+     ]
+    }
+   },
+   "model_license": {
+    "weights": "CC BY-NC 4.0",
+    "commercial_use": false,
+    "note": "Trained on KHATT, available free of charge for academic and research purposes (commercial use requires an agreement with KFUPM); the weights are released for non-commercial research use and no commercial rights can be granted."
+   }
+  }
+ },
+ "levels": {
+  "line": {
+   "label": "Text line",
+   "input": "one cropped text line"
+  },
+  "paragraph": {
+   "label": "Paragraph",
+   "input": "one text block; lines are read top to bottom"
+  },
+  "single_page": {
+   "label": "Single page",
+   "input": "one full page scan"
+  },
+  "double_page": {
+   "label": "Double page",
+   "input": "two facing pages side by side in one image"
+  },
+  "triple_page": {
+   "label": "Triple page",
+   "input": "three consecutive pages side by side in one image"
+  }
+ },
+ "working_dpi": 150
+}

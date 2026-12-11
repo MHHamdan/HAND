@@ -4,7 +4,7 @@ synthetic printed lines using the CTC loss. This model serves as a strong initia
 Model: the reconstructed HANDEncoder (trunk + single-page scale head; MSAP and decoder absent) -> mean over
 the valid feature rows -> linear CTC head (charset + blank). Data: READ 2016 training lines and synthetic
 printed lines (hand_paper_v1/datasets/synthetic.py) with probability `--p-synthetic`. Validation: greedy
-CTC CER on READ 2016 validation lines. Never initialised from the e14/DAN weights.
+CTC CER on READ 2016 validation lines. Never initialised from the frozen e14/DAN weights.
 
     CUDA_VISIBLE_DEVICES=0 flock /tmp/sparknet-gpu0.lock python -m hand_paper_v1.training.ctc_pretrain \
         --run-name smoke --steps 2000 --eval-every 500
@@ -80,6 +80,19 @@ def ctc_greedy(logits, lengths, blank):
     return out
 
 
+def ctc_target_text(text, cfg):
+    """CTC needs a target that is monotone in the frame order (left to right in the image). Labels are kept in
+    logical Unicode order; for a right-to-left corpus (KHATT) the CTC target is the label reversed (= the visual
+    order the KHATT mirror distributes). Every other corpus: the label unchanged."""
+    from hand_paper_v1.datasets.corpora import direction_of
+    return text[::-1] if direction_of(cfg) == "rtl" else text
+
+
+def ctc_output_text(text, cfg):
+    """Inverse of ctc_target_text: a greedy CTC string (frame order) -> logical order, before any CER."""
+    return ctc_target_text(text, cfg)
+
+
 def _pad(images):
     from hand_paper_v1.datasets.read2016 import pad_images
     return pad_images(images, "line")                                    # canvas when configured
@@ -90,7 +103,7 @@ class _CTCMix(torch.utils.data.Dataset):
 
     def __init__(self, train, syn, p, mean, std, length, seed, aug=None):
         self.train, self.syn, self.p, self.mean, self.std, self.length, self.seed = train, syn, p, mean, std, length, seed
-        self.aug = aug                    # (level, ink_fade, fill, preset) for synthetic lines; None = legacy
+        self.aug = aug                    # W3-A: (level, ink_fade, fill, preset) for synthetic lines; None = legacy
 
     def __len__(self):
         return self.length
@@ -126,13 +139,15 @@ def main():
     ap.add_argument("--valid-split", default="valid", help="mT5 recovery: oof_A_dev / oof_B_dev (early stopping, best.pt)")
     ap.add_argument("--set", nargs="*", default=[], metavar="KEY=JSON",
                     help="declared assumption-study override, e.g. encoder.block_channels=[24,48,96,128,128]")
+    ap.add_argument("--config", default=DEFAULT, help="D-048: e.g. configs/arxiv_v1_rimes2011.yaml (default READ 2016)")
     a = ap.parse_args()
     random.seed(a.seed), np.random.seed(a.seed), torch.manual_seed(a.seed)
     overrides = {k: json.loads(v) for k, v in (kv.split("=", 1) for kv in a.set)}
-    cfg, _ = load_config(overrides=overrides)
+    a.config = os.path.abspath(a.config)
+    cfg, _ = load_config(a.config, overrides=overrides)
     from hand_paper_v1.datasets.read2016 import set_canvas
     if cfg["pretraining"].get("use_canvas"):                              # CTC stays on legacy padding
-        set_canvas(cfg)
+        set_canvas(cfg)                                                   # (E2CV failed its rule)
     pt = cfg["pretraining"]
     a.steps = a.steps or pt["max_steps"]
     a.eval_every = a.eval_every or pt["eval_every"]
@@ -140,8 +155,8 @@ def main():
     a.p_synthetic = pt["p_synthetic"] if a.p_synthetic is None else a.p_synthetic
     a.font_manifest = a.font_manifest or os.path.join(ROOT, pt["font_manifest"])
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    charset = load_charset()
-    train = READ2016Level("line", a.train_split, cfg, charset, augment=bool(pt.get("augment")))   # default off
+    charset = load_charset(cfg)
+    train = READ2016Level("line", a.train_split, cfg, charset, augment=bool(pt.get("augment")))   # W3-A (default off)
     valid = READ2016Level("line", a.valid_split, cfg, charset, limit=a.valid_limit)
     syn = SyntheticLineGenerator(a.font_manifest, [it["text"] for it in train.items], ranges=pt["synthetic_ranges"],
                                  seed=a.seed, style=pt["synthetic_renderer"])
@@ -157,7 +172,7 @@ def main():
     json.dump({"args": vars(a), "overrides": overrides, "batch": B, "synthetic_ranges": syn.r, "synthetic_renderer": syn.style, "font_manifest_sha256": syn.manifest_sha256},
               open(os.path.join(out_dir, "config.json"), "w"), indent=1)
     log = open(os.path.join(out_dir, "log.jsonl"), "w")
-    launch = run_provenance(DEFAULT, os.path.join(ROOT, cfg["data"]["split_manifest"]), a.seed)   # at launch
+    launch = run_provenance(a.config, os.path.join(ROOT, cfg["data"]["split_manifest"]), a.seed)   # at launch
     best, seen, t0, hist, since_best = None, 0, time.time(), [], 0
 
     def evaluate():
@@ -169,7 +184,7 @@ def main():
                 x, hw = _pad([it["image"] for it in items])
                 logits, lens = model(x.to(dev), hw)
                 for p, it in zip(ctc_greedy(logits.float().cpu(), lens, model.blank), items):
-                    edits += editdistance.eval("".join(charset[i] for i in p), it["text"])
+                    edits += editdistance.eval(ctc_output_text("".join(charset[i] for i in p), cfg), it["text"])
                     chars += len(it["text"])
         model.train()
         return edits / max(1, chars), edits, chars
@@ -184,7 +199,7 @@ def main():
         items = next(loader)
         imgs, texts = [x for x, _ in items], [t for _, t in items]
         x, hw = _pad(imgs)
-        targets = [torch.tensor([charset.index(c) for c in t]) for t in texts]
+        targets = [torch.tensor([charset.index(c) for c in ctc_target_text(t, cfg)]) for t in texts]
         with torch.autocast(dev.type, enabled=scaler.is_enabled()):
             logits, lens = model(x.to(dev), hw)
         logp = F.log_softmax(logits.float(), -1).transpose(0, 1)                  # (T, B, C)

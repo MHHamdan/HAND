@@ -1,15 +1,15 @@
 """HAND objective, arXiv v1 Sec. IV-D, Eq. 32-36.
 
-  L_total  = lambda_layout(C) L_layout + lambda_text(C) L_text + lambda_c L_c                    (Eq. 32)
-  L_layout = CE on layout-token target positions, per-sequence mean then batch mean               (Eq. 33)       
-  L_text   = CE on every other target position (characters, newline, <eot>), same normalisation  (Eq. 34)
-  L_c      = ||C(x) - C_target(x)||^2 + lambda_reg ||grad_x C(x)||_1                              (Eq. 35)       
-  lambda_k(C) = lambda_k^0 (1 + gamma_k C) / (1 + exp(delta_k (C - theta_k)))                     (Eq. 36)       
+  L_total = lambda_layout(C) L_layout + lambda_text(C) L_text + lambda_c L_c (Eq. 32)
+  L_layout = CE on layout-token target positions, per-sequence mean then batch mean (Eq. 33, A-39)
+  L_text = CE on every other target position (characters, newline, <eot>), same normalisation (Eq. 34)
+  L_c = ||C(x) - C_target(x)||^2 + lambda_reg ||grad_x C(x)||_1 (Eq. 35, A-40)
+  lambda_k(C) = lambda_k^0 (1 + gamma_k C) / (1 + exp(delta_k (C - theta_k))) (Eq. 36, A-41)
 
 lambda_k(C) is evaluated per sample with the detached complexity (the weights steer the CE terms; C is
 supervised only by L_c). The gradient penalty is the mean absolute input gradient of C (double
-back-propagation; the trainer passes images with requires_grad). C_target (undefined in v1):
-"level_prior" maps the curriculum level to {0, .25, .5, .75, 1}; "measured" is a normalised mean of
+back-propagation; the trainer passes images with requires_grad). C_target (undefined in v1, A-40):
+"level_prior" maps the curriculum level to {0,.25,.5,.75, 1}; "measured" is a normalised mean of
 region, line, length and page counts (train-split references).
 """
 import torch
@@ -41,11 +41,11 @@ class HANDLoss:
     def __init__(self, cfg, layout_token_ids, pad_id):
         self.c = cfg["loss"]
         self.msap_enabled = cfg["msap"]["enabled"]
-        self.layout_ids = torch.tensor(sorted(layout_token_ids))
+        self.layout_ids = torch.tensor(sorted(layout_token_ids), dtype=torch.long)   # long also when empty
         self.pad = pad_id
 
     def __call__(self, logits, targets, complexity, c_target, images=None):
-        """logits (B,T,V), targets (B,T) with pad, complexity (B,) or None, c_target (B,)."""
+        """logits (B,T,V), targets (B,T) with pad, complexity (B) or None, c_target (B)."""
         lc = self.c
         valid = targets != self.pad
         is_layout = torch.isin(targets, self.layout_ids.to(targets.device)) & valid

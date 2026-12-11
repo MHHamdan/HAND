@@ -80,14 +80,19 @@ def order(lines, W, H, model=None):
                 else 1 + min(abs(a_["top"] - secs[k][0]["top"]), abs(a_["top"] - secs[k][-1]["bottom"])))
         assign[k].append(a_)
     out, blocks = list(pn), list(range(len(pn)))          # every page-number line its own block
+    layout = [("page_number", -1)] * len(pn)              # (region, section id) per output line
     b_id = len(pn)
     for k, s in enumerate(secs):
         if assign[k]:
             out += assign[k]; blocks += [b_id] * len(assign[k]); b_id += 1
+            layout += [("annotation", k)] * len(assign[k])
         out += s; blocks += [b_id] * len(s); b_id += 1
+        layout += [("body", k)] * len(s)
     if not secs:
         out += an; blocks += [b_id] * len(an)
+        layout += [("annotation", 0)] * len(an)
     order.last_blocks = blocks                         # block id per output line (newline only within a block)
+    order.last_layout = layout
     return out, modes
 
 

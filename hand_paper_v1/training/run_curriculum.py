@@ -10,7 +10,7 @@ The test split is never touched here.
         --run-name smoke_curriculum --steps-per-level 200 --train-limit 32 --valid-limit 4
 
 Checkpoints: outputs/arxiv_v1_reconstruction/<run>/<level>_best.pt (git-ignored).
-Record:      experiments/arxiv_v1_reconstruction/curriculum/<run>.json
+Record: experiments/arxiv_v1_reconstruction/curriculum/<run>.json
 """
 import argparse
 import copy
@@ -40,12 +40,12 @@ def _hash(t):
 
 
 def lr_multiplier(schedule, step, n_steps, cooldown_start=None):
-    """lr factor at `step` of a level capped at `n_steps` (constant / cosine / linear decay to 0).
-    constant_then_linear: 1 until `cooldown_start`, then the linear schedule's value (1 - t/T), i.e. a
-    drop to 1 - cooldown_start/T followed by linear decay to 0 at the cap."""
+    """Lr factor at `step` of a level capped at `n_steps` (constant / cosine / linear decay to 0).
+     constant_then_linear: 1 until `cooldown_start`, then the linear schedule's value (1 - t/T), i.e. a
+    drop to 1 - cooldown_start/T followed by linear decay to 0 at the cap (the R2C-AUG2COOL protocol)."""
     t = min(1.0, step / max(1, n_steps))
     if schedule == "constant_then_linear":
-        if cooldown_start is None:                       # level without a configured cooldown: constant lr
+        if cooldown_start is None:                       # level without a declared cooldown: constant lr
             return 1.0
         return 1.0 if step < cooldown_start else 1.0 - t
     return {"constant": 1.0, "cosine": 0.5 * (1 + math.cos(math.pi * t)), "linear": 1.0 - t}[schedule]
@@ -66,7 +66,7 @@ def sanity_check(tr, valid, charset, n=4, cap=200):
 
 
 def transition_checks(model, prev, init_hashes, level):
-    """Tensors after transfer equal the previous level's best; scale head first used here still at its
+    """Phase 19: tensors after transfer equal the previous level's best; scale head first used here still at its
     seeded initialisation if never trained; decoder and MSAP preserved."""
     from hand_paper_v1.models.encoder import LEVEL_TO_SCALE
     now = model.state_dict()
@@ -111,6 +111,7 @@ def main():
     ap.add_argument("--init-level-ckpt", default=None, metavar="PT",
                     help="start the first listed level from this previous-level <level>_best.pt (Eq. 20 transfer, as "
                          "inside one curriculum run); restores the step and sample counters it was saved at")
+    ap.add_argument("--config", default=DEFAULT, help="D-048: e.g. configs/arxiv_v1_rimes2011.yaml (default READ 2016)")
     add_ablation_args(ap)
     a = ap.parse_args()
     random.seed(a.seed), np.random.seed(a.seed), torch.manual_seed(a.seed)
@@ -118,22 +119,28 @@ def main():
     for kv in a.set:
         k, v = kv.split("=", 1)
         overrides[k] = json.loads(v)
-    cfg, _ = load_config(overrides=overrides)
+    a.config = os.path.abspath(a.config)
+    cfg, _ = load_config(a.config, overrides=overrides)
     from hand_paper_v1.datasets.read2016 import set_canvas
     set_canvas(cfg)
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    charset = load_charset()
+    charset = load_charset(cfg)
     from hand_paper_v1.inference.decoder import set_length_cap
-    set_length_cap(cfg, charset)                                          # off unless configured
+    set_length_cap(cfg, charset)                                          # (off unless configured)
     tr = HANDTrainer(cfg, charset, dev)
     ckpt_dir = os.path.join(ROOT, "outputs", "arxiv_v1_reconstruction", a.run_name)
     os.makedirs(ckpt_dir, exist_ok=True)
-    launch = run_provenance(DEFAULT, os.path.join(ROOT, cfg["data"]["split_manifest"]), a.seed)   # at launch
+    launch = run_provenance(a.config, os.path.join(ROOT, cfg["data"]["split_manifest"]), a.seed)   # at launch
     record = {"run": a.run_name, "args": vars(a), "overrides": overrides, "levels": [],
               "parameters": sum(p.numel() for p in tr.model.parameters())}
     init_hashes = {k: _hash(v) for k, v in tr.model.state_dict().items()}     # seeded initialisation
     if a.init_ctc:
         record["ctc_init"] = init_hand_encoder_from_ctc(tr.model, a.init_ctc)
+    elif cfg["pretraining"]["encoder_init"] == "own_ctc_checkpoint" and not a.resume and not a.init_level_ckpt:
+        # Alg. 1 l.1: theta_e <- InitializeWeights(M_line). Running without --init-ctc is a declared deviation.
+        record["ctc_init"] = {"deviation": "encoder randomly initialised: --init-ctc not given although "
+                                           "pretraining.encoder_init = own_ctc_checkpoint (Alg. 1 l.1)"}
+        print("WARNING: no --init-ctc; encoder random (deviation from Alg. 1 l.1, recorded)", flush=True)
     c = cfg["curriculum"]
     if a.steps_per_level is None:
         steps = [c["max_steps"][l] for l in a.levels]
@@ -172,7 +179,7 @@ def main():
                                               collate_fn=lambda b: collate(b, len(charset)))
         o = cfg["optimisation"]
         opt_cls = {"adam": torch.optim.Adam, "adamw": torch.optim.AdamW}[o["optimizer"]]
-        scales = o.get("lr_scale") or {}                  # per-module lr multipliers (default all 1)
+        scales = o.get("lr_scale") or {}                  # recovery: per-module lr multipliers (default all 1)
         groups = {}
         for n, prm in tr.model.named_parameters():
             groups.setdefault(float(scales.get(n.split(".")[0], 1.0)), []).append(prm)
@@ -189,11 +196,11 @@ def main():
         rec["sanity_before"] = sanity_check(tr, valid, charset)
         print(level, "sanity_before", json.dumps(rec["sanity_before"]), flush=True)
         if best_state is not None:                       # meaningful-training check: previous level's weights
-            ev, _ = tr.evaluate(vloader, a.max_decode_tokens)
+            ev, _ = tr.evaluate(vloader, a.max_decode_tokens, epoch=int(epochs_done))   # same alpha_e as training
             rec["valid_at_transfer"] = {k: ev[k] for k in ("cer_dan", "cer_raw", "wer_dan", "complexity_mean")}
             print(level, "valid_at_transfer", rec["valid_at_transfer"], flush=True)
         eval_every = a.eval_every or c["eval_every"][level]
-        freeze = {int(b): until for b, until in (c["encoder_freeze"] or {}).items()}
+        freeze = {int(b): until for b, until in (c["encoder_freeze"] or {}).items()}   # deviation
         rec["encoder_freeze"] = freeze or None
         best, log, step, hist, since_best, ext_since = None, [], 0, [], 0, 0
         if a.resume:                                     # same config; data order reseeded (not bit-identical)
@@ -221,7 +228,7 @@ def main():
         while step < n_steps:
             sched_lines = c.get("paragraph_line_schedule") if level == "paragraph" else None
             for batch in loader:
-                if sched_lines and train.max_lines is not None:          # line-count curriculum
+                if sched_lines and train.max_lines is not None:          # recovery: line-count curriculum
                     train.max_lines.value = int([k for s0, k in sched_lines if step >= s0][-1])
                 set_dropout_scale(tr.model, curriculum_dropout_scale(seen, o["curriculum_dropout_T"]))
                 for b, until in freeze.items():          # block b (1-based) trains from step `until` on
@@ -243,7 +250,7 @@ def main():
                                os.path.join(ckpt_dir, f"{level}_latest.pt"))
                     print(level, f"saved latest at step {step} on request", flush=True)
                 if step % eval_every == 0 or step == n_steps:
-                    ev, _ = tr.evaluate(vloader, a.max_decode_tokens)
+                    ev, _ = tr.evaluate(vloader, a.max_decode_tokens, epoch=int(epochs_done))
                     n_syn, n_all = sum(h["synthetic_in_batch"] for h in hist), sum(h["batch_size"] for h in hist)
                     entry = {"step": step, "epoch": epochs_done, "samples_seen": seen,
                              "synthetic_fraction": n_syn / max(1, n_all), "synthetic": n_syn, "real": n_all - n_syn,
@@ -256,6 +263,8 @@ def main():
                              "complexity_train": float(np.mean([h["complexity_mean"] for h in hist
                                                                 if h["complexity_mean"] is not None] or [np.nan])),
                              **{f"valid_{k}": ev[k] for k in ("cer_dan", "cer_raw", "wer_dan", "complexity_mean")},
+                             **{f"valid_{k}": ev[k] for k in ("loer_raw", "loer_repaired", "map_cer_raw", "map_cer_repaired",
+                                                             "loer_bounded_pairs") if k in ev},
                              "max_lines": (train.max_lines.value if getattr(train, "max_lines", None) is not None else None),
                              "wall_s": time.time() - t0}
                     hist = []

@@ -33,6 +33,8 @@ BASE_LOC = ["outputs/localizer/PL0_page_merged/best.pt", "outputs/localizer/PL0_
             "outputs/localizer/PL0_page_merged_s2/best.pt"]
 REC = [f"{R}/pt2b_final_line270k_s0/line_best.pt", f"{R}/pt2b_final_line270k_s1/line_best.pt",
        f"{R}/pt2b_ext360k_s1/line_best.pt", f"{R}/r2J_finalkv_s1/line_best.pt"]
+if os.environ.get("HAND_RECOGNIZERS"):            # recognizer ensemble override (comma list), as page_factorized
+    REC = [p.strip() for p in os.environ["HAND_RECOGNIZERS"].split(",") if p.strip()]
 
 
 def overlaps(p, l):
@@ -172,7 +174,7 @@ def main():
         geo["count_ok"] += len(pb) == len(it["lines"])
     geo = {"precision": geo["tp"] / max(1, geo["pred"]), "recall": geo["tp"] / max(1, geo["gt"]),
            "count_ok": geo["count_ok"], "pred_lines": geo["pred"]}
-    out = {"name": a.name, "localizer": a.localizer, "thr": a.thr, "stitch": a.stitch, "region_split": a.region_split,
+    out = {"name": a.name, "localizer": a.localizer, "thr": a.thr, "recognizers": REC, "stitch": a.stitch, "region_split": a.region_split,
            "line_cap": a.line_cap,
            "geometry": geo, "pages": len(G),
            "baseline": {"cer": base["cer_dan"], "wer": base["wer_dan"]}, "counts": counts, "repair_gain_pp": {}}

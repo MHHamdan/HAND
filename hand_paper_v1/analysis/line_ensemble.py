@@ -1,5 +1,5 @@
-"""Line-recognizer logit ensemble (an inference-time multi-model ensemble, not part of
-v1). Greedy decoding where every step averages the log-softmax of K line
+"""Line-recognizer logit ensemble (architecture recovery: an inference-time
+multi-model ensemble, not part of v1). Greedy decoding where every step averages the log-softmax of K line
 checkpoints, each with its own encoder and incremental decoder cache. Validation lines only.
 
     python -m hand_paper_v1.analysis.line_ensemble --ckpts A.pt B.pt C.pt --name ens3
@@ -41,8 +41,13 @@ def line_caps(models, image_hw, cap):
 
 @torch.no_grad()
 def ensemble_decode(models, images_per_model, image_hw, level, cap=400):
+    """Greedy ensemble decoding. Opt-in side channel (does not touch the decoded ids): when
+    ensemble_decode.want_scores is True, ensemble_decode.last_scores holds, per sample, the per-emitted-symbol
+    confidence = mean over the K models of the softmax probability of the chosen symbol."""
     caps = line_caps(models, image_hw, cap) if level == "line" else [cap] * len(image_hw)
     ensemble_decode.hit_cap = [False] * len(image_hw)
+    want = getattr(ensemble_decode, "want_scores", False)
+    sc = [[] for _ in range(len(image_hw))]
     encs, attns = [], []
     for m, x in zip(models, images_per_model):
         encs.append(m.encode(x, image_hw, level, 10 ** 9))
@@ -65,16 +70,24 @@ def ensemble_decode(models, images_per_model, image_hw, level, cap=400):
         if done.all():
             break
         lp = 0
+        per = []
         for m, (lv, kp, c, st), cache in zip(models, encs, caches):
-            lp = lp + torch.log_softmax(m.decoder.step(last, cache, lv, kp, st).float(), -1)
+            lsm = torch.log_softmax(m.decoder.step(last, cache, lv, kp, st).float(), -1)
+            lp = lp + lsm
+            if want:
+                per.append(lsm)
         nxt = lp.argmax(-1)
         last = nxt[:, None]
+        if want:
+            conf = torch.stack([q.gather(-1, nxt[:, None])[:, 0] for q in per]).exp().mean(0).tolist()
         for i in range(B):
             if not done[i]:
                 if int(nxt[i]) == dec0.eot:
                     done[i] = True
                 else:
                     out[i].append(int(nxt[i]))
+                    if want:
+                        sc[i].append(conf[i])
         if done.all():
             break
     for i in range(B):
@@ -82,6 +95,7 @@ def ensemble_decode(models, images_per_model, image_hw, level, cap=400):
     for a in attns:
         for z in a:
             z.kv_memo = None
+    ensemble_decode.last_scores = sc if want else None
     return out
 
 
@@ -90,22 +104,31 @@ def main():
     ap.add_argument("--ckpts", nargs="+", required=True)
     ap.add_argument("--name", required=True)
     ap.add_argument("--subsets", action="store_true", help="also every subset of size >= 2")
+    ap.add_argument("--split", default="valid", choices=["valid", "test"])
+    ap.add_argument("--also-single", type=int, nargs="*", default=[],
+                    help="indices of --ckpts also scored alone in the same pass (final test: one opening)")
     a = ap.parse_args()
-    cs, dev = load_charset(), torch.device("cuda")
+    from hand_paper_v1.analysis.final_test import require_final_test
+    require_final_test(a.split, "line")
+    assert not (a.split == "test" and a.subsets), "no subset search on the test split"
+    dev = torch.device("cuda")
+    cks = [torch.load(os.path.join(ROOT, p), map_location="cpu", weights_only=False) for p in a.ckpts]
+    cs = load_charset(cks[0]["config"])            # the checkpoints' corpus (READ 2016 when absent)
+    assert all(load_charset(ck["config"]) == cs for ck in cks), "line checkpoints of different corpora"
     models, cfgs = [], []
-    for p in a.ckpts:
-        ck = torch.load(os.path.join(ROOT, p), map_location="cpu", weights_only=False)
+    for ck in cks:
         cfg = ck["config"]
         m = HANDModel(cfg, len(cs)).to(dev)
         m.load_state_dict(ck["model"])
         m.eval()
         models.append(m); cfgs.append(cfg)
     set_canvas(cfgs[0])
-    va = READ2016Level("line", "valid", cfgs[0], cs)
+    va = READ2016Level("line", a.split, cfgs[0], cs)
     dl = torch.utils.data.DataLoader(va, batch_size=32, shuffle=False, num_workers=6, collate_fn=lambda b: collate(b, len(cs)))
     batches = list(dl)
     res = {}
     combos = [tuple(range(len(models)))]
+    combos += [(i,) for i in a.also_single]
     if a.subsets:
         combos = [c for r in range(1, len(models) + 1) for c in itertools.combinations(range(len(models)), r)]
     for combo in combos:
@@ -120,7 +143,7 @@ def main():
         res[key] = {"cer": met["cer_dan"], "wer": met["wer_dan"]}
         print(key, res[key], flush=True)
     os.makedirs(os.path.join(ROOT, "experiments", "paragraph_recovery", "eval"), exist_ok=True)
-    json.dump(res, open(os.path.join(ROOT, "experiments", "paragraph_recovery", "eval", f"line_ensemble_{a.name}.json"), "w"), indent=1)
+    json.dump(res, open(os.path.join(ROOT, "experiments", "paragraph_recovery", "eval", f"line_ensemble_{a.name}_{a.split}.json"), "w"), indent=1)
 
 
 if __name__ == "__main__":
