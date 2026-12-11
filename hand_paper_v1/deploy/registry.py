@@ -54,8 +54,9 @@ def check(corpus, level, decoding, manifest=None):
     if decoding not in DECODINGS:
         raise UnsupportedConfiguration(f"unknown decoding {decoding!r}")
     if decoding not in decodings(corpus, manifest):
-        raise UnsupportedConfiguration(f"{info['title']}: N-best rescoring is not available. "
-                                       + info.get("rescoring_note", ""))
+        why = info.get("rescoring_note") or ("its rescorer is not in this model bundle (it is built from the corpus' "
+                                             "training transcriptions, which may not be redistributed)")
+        raise UnsupportedConfiguration(f"{info['title']}: N-best rescoring is not available: {why}")
 
 
 def matrix(manifest=None):

@@ -14,7 +14,7 @@ call the same inference API, [`hand_paper_v1.deploy`](../hand_paper_v1/deploy/),
 
 ```bash
 pip install -r demo/requirements.txt
-export HAND_MODEL_REPO=<user>/<model-repo>      # the published model bundle on the Hugging Face Hub
+export HAND_MODEL_REPO=MHamdan/HAND-models      # the published model bundle on the Hugging Face Hub
 # or: export HAND_BUNDLE=/path/to/hand_bundle   # a local copy of the bundle
 python demo/app.py                              # http://127.0.0.1:7860
 python demo/app.py --share                      # adds a temporary public gradio.live link

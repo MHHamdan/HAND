@@ -7,7 +7,6 @@ scipy==1.16.3
 scikit-learn==1.7.2
 networkx==3.5
 editdistance==0.8.1
-Levenshtein==0.27.3
 PyYAML==6.0.2
 pyunpack==0.3
 tqdm==4.67.1

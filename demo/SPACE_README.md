@@ -9,7 +9,7 @@ python_version: "3.11"
 app_file: app.py
 pinned: false
 license: other
-license_name: mit-and-cecill-c
+license_name: apache-2.0-and-cecill-c
 license_link: LICENSE
 suggested_hardware: t4-small
 short_description: Read handwritten lines, paragraphs and pages (DE, FR, EN, AR)
@@ -21,6 +21,9 @@ tags:
 {{MODEL_REPO_LINE}}---
 
 # HAND: handwritten document recognition
+
+[Code (GitHub)](https://github.com/MHHamdan/HAND) · [Models](https://huggingface.co/MHamdan/HAND-models) ·
+[Colab notebook](https://colab.research.google.com/github/MHHamdan/HAND/blob/main/demo/HAND_Multilingual_Demo.ipynb) · [Preprint](https://arxiv.org/abs/2412.18981)
 
 Interactive demo of **HAND** (*Hierarchical Attention Network for Multi-Scale Handwritten Document Recognition and
 Layout Analysis*), in the reconstructed and extended implementation described in our paper.
@@ -50,5 +53,7 @@ A GPU is recommended for pages with rescoring.
 redistributed, so those languages have no ready examples; upload your own document. Uploads and generated files are
 deleted from the server's temporary cache within an hour.
 
-**Code licence.** MIT, except the files derived from D. Coquenet's DAN code, which keep their CeCILL-C headers
-(see `NOTICE.md`).
+**Licences.** Code: Apache-2.0, except the files derived from D. Coquenet's DAN code, which keep their CeCILL-C
+headers (see `NOTICE.md`). Models ([MHamdan/HAND-models](https://huggingface.co/MHamdan/HAND-models)): the READ 2016
+models are Apache-2.0 and may be used commercially; the RIMES, IAM and KHATT models are CC BY-NC 4.0, **non-commercial
+research use only**, because their training data is licensed that way. Using this Space is free.

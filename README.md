@@ -10,13 +10,18 @@ four corpora in three scripts: historical German (READ 2016), French (RIMES 2011
 > Handwritten Document Recognition and Layout Analysis*, preprint [arXiv:2412.18981](https://arxiv.org/abs/2412.18981)
 > (not peer reviewed). The paper that this code accompanies extends it and is under review.
 
+[![Models](https://img.shields.io/badge/%F0%9F%A4%97%20Models-MHamdan%2FHAND--models-yellow)](https://huggingface.co/MHamdan/HAND-models)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MHHamdan/HAND/blob/main/demo/HAND_Multilingual_Demo.ipynb)
+[![License: Apache-2.0](https://img.shields.io/badge/code-Apache--2.0-green)](LICENSE)
+
 ## Demo
 
 | | |
 |---|---|
-| Interactive app (Gradio) | [`demo/app.py`](demo/app.py), run locally or on a Hugging Face Space (see [`demo/README.md`](demo/README.md)) |
-| Notebook (Colab / Jupyter) | [`demo/HAND_Multilingual_Demo.ipynb`](demo/HAND_Multilingual_Demo.ipynb) |
-| Model weights | Hugging Face model repository (link added on publication) |
+| Live app | Not hosted yet. Launch it free from the Colab notebook (its last section prints a public `gradio.live` link) or run `python demo/app.py` |
+| Notebook | [Open in Colab](https://colab.research.google.com/github/MHHamdan/HAND/blob/main/demo/HAND_Multilingual_Demo.ipynb) · [`demo/HAND_Multilingual_Demo.ipynb`](demo/HAND_Multilingual_Demo.ipynb) |
+| Model weights | [huggingface.co/MHamdan/HAND-models](https://huggingface.co/MHamdan/HAND-models) |
+| Run the app yourself | [`demo/app.py`](demo/app.py), see [`demo/README.md`](demo/README.md) |
 
 Both read your own scans (PNG, JPEG, TIFF, PDF) or READ 2016 validation examples, show the detected lines on the image,
 the transcription in reading order (right to left for Arabic), standard and rescored output side by side, and export
@@ -103,7 +108,7 @@ n-gram models) and READ 2016 validation examples, with a manifest of SHA-256 che
 use are downloaded.
 
 ```bash
-export HAND_MODEL_REPO=<user>/<model-repo>     # Hugging Face model repository of the bundle
+export HAND_MODEL_REPO=MHamdan/HAND-models      # Hugging Face model repository of the bundle
 # or: export HAND_BUNDLE=/path/to/bundle       # local copy
 ```
 
@@ -226,11 +231,19 @@ The paper this code accompanies is under review; until it appears, please cite t
 
 ## Licences and limitations
 
-* **Code**: MIT (`LICENSE`), except the files derived from DAN (Denis Coquenet, Université de Rouen Normandie /
-  INSA Rouen / LITIS), which remain under CeCILL-C (`licenses/LICENSE-CeCILL-C.md`) and are listed in `NOTICE.md`.
-* **Datasets**: not redistributed here. READ 2016 is CC BY 4.0; RIMES, IAM and KHATT are available from their owners
-  under their own terms, which do not permit redistribution of their images or transcriptions.
-* **Models**: trained on these datasets; the terms under which each corpus' models are released are stated in the model
-  repository.
+| Component | Licence | Commercial use |
+|---|---|---|
+| Code (this repository) | Apache-2.0; DAN-derived files listed in `NOTICE.md`: CeCILL-C | yes |
+| READ 2016 models (recognizers, localisers, reading order, ByT5 rescorer) | Apache-2.0 | yes |
+| READ 2016 examples and training lines in the model repository | CC BY 4.0 (credit A. H. Toselli, V. Romero, M. Villegas, E. Vidal, J. A. Sánchez, *HTR Dataset ICFHR 2016*, Zenodo 10.5281/zenodo.1297399) | yes, with attribution |
+| RIMES 2011, IAM, KHATT models | CC BY-NC 4.0 | **no**: their training data is licensed for non-commercial research only, so no commercial rights can be granted |
+
+* **Datasets** are not redistributed here. RIMES, IAM and KHATT are available from their owners under their own terms.
+  For commercial French, English or Arabic recognition, the models would need retraining on data licensed for
+  commercial use; the training code in this repository supports that (`configs/`, `hand_paper_v1/datasets/corpora.py`).
+* **Rescoring** is published for READ 2016 only: the RIMES and IAM rescorers contain those corpora's training text.
+* **Dependencies** of the inference path are permissively licensed (BSD, MIT, Apache-2.0, MPL-2.0 for tqdm); the
+  GPL-licensed `Levenshtein` package is needed only for some research scripts (`requirements.txt`), not for inference
+  (`demo/requirements.txt`).
 * **Scope**: four corpora and their domains; page levels for READ 2016 only; no calibrated confidence scores; the
   layout is predicted by the factorised stage, and its quality is far below the preprint's reported layout values.
