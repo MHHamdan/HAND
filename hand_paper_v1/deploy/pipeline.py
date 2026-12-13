@@ -98,6 +98,7 @@ class HANDSystem:
                 self.geometry[key] = nets[0][1]
         self.ro_model = self.bundle.reading_order(corpus) if "page" in self.sys else None
         self.rescorer = None
+        self._batch = {}
 
     @property
     def direction(self):
@@ -136,26 +137,54 @@ class HANDSystem:
         h, w = int(np.ceil(H * s / 4)), int(np.ceil(W * s / 4))
         return decode(p[:h, :w], H, W, self.sys[key]["thr"])
 
+    def batch_size(self, decoding):
+        """Line crops per decoding batch. Every corpus pads lines to a fixed canvas, so the batch size changes memory and
+        speed only, not the output. Rescoring (16 beams per crop and model) needs about 1.6 GiB of GPU memory per crop (1.8 assumed)
+        with the six-model ensemble; read_lines halves the batch again if the GPU still runs out of memory."""
+        key = ("rescored" if decoding == "rescored" else "greedy")
+        if key not in self._batch and self.device.type != "cuda":
+            self._batch[key] = BATCH
+        if key not in self._batch:
+            gib = torch.cuda.get_device_properties(self.device).total_memory / 2 ** 30
+            per = 1.8 * len(self.models) / 6 if key == "rescored" else 0.25 * len(self.models) / 6
+            self._batch[key] = int(max(1, min(BATCH, (gib - 3) // max(per, 1e-3))))
+        return self._batch[key]
+
     @torch.no_grad()
     def read_lines(self, crops, decoding):
         """Line crops -> (texts, greedy texts or None, changed flags or None)."""
         from hand_paper_v1.analysis.line_ensemble import ensemble_decode
         from hand_paper_v1.datasets.read2016 import pad_images
         texts, greedy, changed = [], [], []
-        for k in range(0, len(crops), BATCH):
-            ims = [torch.from_numpy((c.astype(np.float32) - self.mean) / self.std).permute(2, 0, 1) for c in crops[k:k + BATCH]]
-            if not ims:
-                continue
+        key = "rescored" if decoding == "rescored" else "greedy"
+        k = 0
+        while k < len(crops):
+            bs = self.batch_size(decoding)
+            ims = [torch.from_numpy((c.astype(np.float32) - self.mean) / self.std).permute(2, 0, 1) for c in crops[k:k + bs]]
             x, hw = pad_images(ims, "line")
             x = x.to(self.device)
             xs = [x] * len(self.models)
+            try:
+                if decoding == "rescored":
+                    ids, gids, ch = self.rescorer.decode(self.models, xs, hw, "line")
+                else:
+                    ids = ensemble_decode(self.models, xs, hw, "line")
+            except torch.cuda.OutOfMemoryError:
+                del x, xs
+                for m in self.models:                               # caches of the interrupted decode
+                    for z in m.modules():
+                        if hasattr(z, "kv_memo"):
+                            z.kv_memo = None
+                torch.cuda.empty_cache()
+                if bs == 1:
+                    raise
+                self._batch[key] = max(1, bs // 2)                 # remembered for the rest of the session
+                continue
             if decoding == "rescored":
-                ids, gids, ch = self.rescorer.decode(self.models, xs, hw, "line")
                 greedy += ["".join(self.charset[t] for t in s) for s in gids]
                 changed += ch
-            else:
-                ids = ensemble_decode(self.models, xs, hw, "line")
             texts += ["".join(self.charset[t] for t in s) for s in ids]
+            k += len(ims)
         return texts, (greedy if decoding == "rescored" else None), (changed if decoding == "rescored" else None)
 
     def _crop(self, rgb, b):

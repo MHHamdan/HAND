@@ -312,3 +312,24 @@ def test_arabic_model_output_is_logical_order(bundle):
     arabic = [c for c in s.charset if "؀" <= c <= "ۿ"]
     assert len(arabic) > 30                                   # the decoder's symbols are logical-order Unicode letters
     assert not [c for c in s.charset if "ﭐ" <= c <= "﻿"]   # no presentation forms
+
+
+@needs_bundle
+def test_out_of_memory_fallback_keeps_output(bundle, monkeypatch):
+    """A decode that runs out of GPU memory is retried with half the batch; the transcription does not change."""
+    import hand_paper_v1.analysis.line_ensemble as le
+    from hand_paper_v1.deploy.pipeline import HANDSystem
+    s = HANDSystem("READ", bundle=bundle, device=DEVICE)
+    rgb = _example(bundle, "paragraph")
+    want = s.recognize(rgb, "paragraph").evaluated_text
+    real, calls = le.ensemble_decode, []
+
+    def tight(models, xs, hw, level, cap=400):
+        calls.append(len(hw))
+        if len(hw) > 2:
+            raise torch.cuda.OutOfMemoryError("simulated")
+        return real(models, xs, hw, level, cap)
+    monkeypatch.setattr(le, "ensemble_decode", tight)
+    s._batch = {"greedy": 8}
+    assert s.recognize(rgb, "paragraph").evaluated_text == want
+    assert max(calls) > 2 and s._batch["greedy"] <= 2
